@@ -1,0 +1,21 @@
+{
+  "name": "iptv-lecteur",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
+    "vite": "^8.4.2"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "hls.js": "^1.7.5",
+    "mpegts.js": "^1.8.2"
+  }
+}
