@@ -6,6 +6,8 @@ import { openPlayer } from "../player.js";
 import { tmdbFor } from "../tmdb.js";
 
 /** Fiche film / série (plein écran). `app.profile` indique le type de profil. */
+const srcName = (s) => (s === "tvdb" ? "TVDB" : s === "cinemeta" ? "Cinemeta" : "TMDB");
+
 export async function openDetail(item, app) {
   const isSeries = item.kind === "series";
   const isXtream = app.profile?.kind === "xtream";
@@ -59,11 +61,11 @@ export async function openDetail(item, app) {
     actions.append(playBtn, dlBtn, favBtn);
     focusFirst(root, ".actions .btn");
     // Secours TMDB quand le fournisseur ne donne ni description ni fond.
+    // Si le fournisseur a déjà tout, on interroge quand même TMDB / TVDB (clés de l'utilisateur) pour avoir le résumé en français.
     const tmdbFill = async (needPlot, needBg, year) => {
-      if (!needPlot && !needBg) return;
-      const t = await tmdbFor("vod", item, year);
+      const t = await tmdbFor("vod", item, year, !needPlot && !needBg);
       if (!t) return;
-      if (needPlot && t.plot) { showPlot(t.plot); extra.append(h("p", { class: "muted small" }, "Description : TMDB")); }
+      if (t.plot && (needPlot || t.source !== "cinemeta")) { showPlot(t.plot); extra.append(h("p", { class: "muted small" }, "Description : " + srcName(t.source))); }
       if (needBg && t.backdrop) heroImg.style.backgroundImage = `url("${t.backdrop}")`;
       else if (needBg && t.poster && !item.logo) heroImg.style.backgroundImage = `url("${t.poster}")`;
       if (!Number(item.rating) && t.rating) setMeta([t.year || item.year, "★ " + t.rating, item.ext ? item.ext.toUpperCase() : null]);
@@ -87,23 +89,7 @@ export async function openDetail(item, app) {
     return;
   }
 
-  // ------------------------------------------------------------ série (playlist M3U : fichier direct)
-  if (!isXtream) {
-    actions.append(h("button", { class: "btn big grow", onClick: () => openPlayer({ kind: "series", id: item.id, title: item.name, logo: item.logo, ext: item.ext }) }, icon("play", 20), " Lire"),
-      h("button", { class: "btn ghost sq", onClick: async () => {
-        try { await api.startDownload({ kind: "episode", id: item.id, ext: item.ext, title: item.name, logo: item.logo }); toast("Téléchargement ajouté"); } catch (e) { toast(errMsg(e), 4000); }
-      } }, icon("download", 20)), favBtn);
-    focusFirst(root, ".actions .btn");
-    showPlot("");
-    tmdbFor("series", item).then((t) => {
-      if (!t) return;
-      if (t.plot) { showPlot(t.plot); extra.append(h("p", { class: "muted small" }, "Description : TMDB")); }
-      if (t.backdrop) heroImg.style.backgroundImage = `url("${t.backdrop}")`;
-    });
-    return;
-  }
-
-  // ------------------------------------------------------------ série Xtream
+  // ------------------------------------------------------------ série (Xtream ou playlist M3U : épisodes regroupés)
   actions.append(favBtn);
   episodes.append(h("div", { class: "muted pad" }, "Chargement des épisodes…"));
   let info;
@@ -113,10 +99,11 @@ export async function openDetail(item, app) {
   showPlot(info.plot);
   setMeta([info.release?.slice(0, 4) || item.year, Number(info.rating) > 0 ? "★ " + Number(info.rating).toFixed(1) : null, info.genre, info.seasons.length ? info.seasons.length + " saison" + (info.seasons.length > 1 ? "s" : "") : null]);
   extra.replaceChildren(info.cast ? h("p", null, h("b", null, "Distribution : "), info.cast) : null);
-  if (!info.plot || (!info.backdrop && !info.cover && !item.logo)) {
-    tmdbFor("series", item, info.release?.slice(0, 4)).then((t) => {
+  {
+    const needPlot = !info.plot, needBg = !info.backdrop && !info.cover && !item.logo;
+    tmdbFor("series", item, info.release?.slice(0, 4), !needPlot && !needBg).then((t) => {
       if (!t) return;
-      if (!info.plot && t.plot) { showPlot(t.plot); extra.append(h("p", { class: "muted small" }, "Description : TMDB")); }
+      if (t.plot && (needPlot || t.source !== "cinemeta")) { showPlot(t.plot); extra.append(h("p", { class: "muted small" }, "Description : " + srcName(t.source))); }
       if (!info.backdrop && t.backdrop) heroImg.style.backgroundImage = `url("${t.backdrop}")`;
     });
   }

@@ -49,6 +49,11 @@ export function createSettings(app) {
     const tmTest = btn("Tester & enregistrer", async () => {
       try { await api.checkTmdbKey(tm.value.trim()); await tmSave(); toast("Clé TMDB valide, enregistrée", 2200); } catch (e) { toast(errMsg(e), 3500); }
     });
+    const tv = h("input", { type: "password", value: s.tvdb_key || "", placeholder: "Clé API TVDB (v4)", spellcheck: "false", autocapitalize: "off", autocomplete: "off" });
+    const tvShow = btn("Afficher", () => { tv.type = tv.type === "password" ? "text" : "password"; });
+    const tvTest = btn("Tester & enregistrer", async () => {
+      try { await api.checkTvdbKey(tv.value.trim()); s.tvdb_key = tv.value.trim(); await save(); toast("Clé TVDB valide, enregistrée", 2200); } catch (e) { toast(errMsg(e), 3500); }
+    });
 
     // ---- guide XMLTV
     const xml = h("input", { value: s.xmltv_url || "", placeholder: "Vide = guide du fournisseur Xtream", spellcheck: "false", autocapitalize: "off", onChange: () => { s.xmltv_url = xml.value.trim(); save(); } });
@@ -198,9 +203,14 @@ export function createSettings(app) {
       h("div", { class: "card" },
         h("div", { class: "set-row col" },
           h("div", { class: "set-label" }, "Descriptions & affiches · clé TMDB (facultatif)"),
-          h("div", { class: "set-desc" }, "Optionnel. Quand ton fournisseur n'envoie pas de description, l'app en cherche une automatiquement avec le titre : par défaut sur Cinemeta (sans clé, surtout en anglais). Si tu saisis une clé TMDB (gratuite : themoviedb.org → Paramètres → API), elle est utilisée en priorité, en français ; Cinemeta reste le secours. Seuls les titres consultés sont envoyés."),
+          h("div", { class: "set-desc" }, "Optionnel. Quand ton fournisseur n'envoie pas de description, l'app en cherche une automatiquement avec le titre : par défaut sur Cinemeta (sans clé, surtout en anglais). Si tu saisis une clé TMDB (gratuite : themoviedb.org → Paramètres → API), elle est utilisée en priorité, en français ; Cinemeta reste le secours. Ordre : TMDB, puis TVDB, puis Cinemeta. Seuls les titres consultés sont envoyés."),
           tm,
           h("div", { class: "row wrap" }, tmTest, tmShow, btn("Effacer", () => { tm.value = ""; tmSave(); }))),
+        h("div", { class: "set-row col" },
+          h("div", { class: "set-label" }, "Clé TVDB (facultatif)"),
+          h("div", { class: "set-desc" }, "Deuxième source, utilisée si TMDB ne trouve rien (thetvdb.com → compte → API). Résumés et titres en français quand ils existent, sans image de fond."),
+          tv,
+          h("div", { class: "row wrap" }, tvTest, tvShow, btn("Effacer", () => { tv.value = ""; s.tvdb_key = ""; save(); }))),
         h("p", { class: "muted small pad" }, "This product uses the TMDB API but is not endorsed or certified by TMDB.")),
 
       h("h2", { class: "sec" }, "Données"),

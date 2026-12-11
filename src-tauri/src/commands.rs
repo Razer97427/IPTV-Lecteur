@@ -201,6 +201,9 @@ pub async fn connect(
             .map_err(|e| e.to_string())?
     };
 
+    // ancien cache d'une playlist M3U (une entrée par épisode) : on le retélécharge pour regrouper les séries
+    let cache = cache.filter(|c| profile.kind == "xtream" || c.series.is_empty() || !c.episodes.is_empty());
+
     let mut account = None;
     let mut offline = false;
     if profile.kind == "xtream" {
@@ -262,6 +265,7 @@ pub async fn connect(
                 live: f.live,
                 vod: f.vod,
                 series: f.series,
+                episodes: Vec::new(),
                 fetched_at: now(),
                 epg_url: String::new(),
             })
@@ -345,6 +349,7 @@ async fn fetch_m3u(http: &reqwest::Client, p: &Profile) -> Result<Catalog, Strin
         live: parsed.live,
         vod: parsed.vod,
         series: parsed.series,
+        episodes: parsed.episodes,
         fetched_at: now(),
         epg_url: parsed.epg_url,
     })
@@ -847,9 +852,22 @@ pub async fn get_vod_info(st: St<'_>, id: String) -> Result<xtream::VodInfo, Str
 
 /// Secours TMDB (désactivé tant qu'aucune clé n'est saisie dans les réglages).
 #[tauri::command]
-pub async fn get_tmdb_info(st: St<'_>, kind: String, title: String, year: Option<String>) -> Result<Option<crate::tmdb::TmdbInfo>, String> {
-    let key = st.settings.lock().unwrap().tmdb_key.clone();
-    crate::tmdb::lookup(&key, &kind, &title, year.as_deref()).await
+pub async fn get_tmdb_info(st: St<'_>, kind: String, title: String, year: Option<String>, french_only: Option<bool>) -> Result<Option<crate::tmdb::TmdbInfo>, String> {
+    // clé saisie dans les réglages, sinon celle intégrée dans keys.rs (vide = Cinemeta seul)
+    let key = {
+        let k = st.settings.lock().unwrap().tmdb_key.trim().to_string();
+        if k.is_empty() { crate::keys::TMDB_KEY.trim().to_string() } else { k }
+    };
+    let tvdb = {
+        let k = st.settings.lock().unwrap().tvdb_key.trim().to_string();
+        if k.is_empty() { crate::keys::TVDB_KEY.trim().to_string() } else { k }
+    };
+    crate::tmdb::lookup(&key, &tvdb, &kind, &title, year.as_deref(), french_only.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub async fn check_tvdb_key(key: String) -> Result<(), String> {
+    crate::tmdb::check_tvdb(&key).await
 }
 
 #[tauri::command]
@@ -861,9 +879,33 @@ pub async fn check_tmdb_key(key: String) -> Result<(), String> {
 pub async fn get_series_info(st: St<'_>, id: String) -> Result<xtream::SeriesInfo, String> {
     let p = active_profile(&st)?;
     if p.kind != "xtream" {
-        return Err("Détails indisponibles pour une playlist M3U".into());
+        return m3u_series_info(&st, &id);
     }
     xtream::series_info(&client(&st), &p, &id).await
+}
+
+/// Fiche d'une série de playlist M3U : épisodes regroupés par saison, dans l'ordre.
+fn m3u_series_info(st: &AppState, id: &str) -> Result<xtream::SeriesInfo, String> {
+    let catalog = st.active.lock().unwrap().as_ref().map(|a| a.catalog.clone()).ok_or("Aucun profil connecté")?;
+    series_info_from(&catalog, id)
+}
+
+fn series_info_from(catalog: &Catalog, id: &str) -> Result<xtream::SeriesInfo, String> {
+    let show = find_item(catalog, "series", id).ok_or("Série introuvable dans la playlist")?;
+    let mut eps: Vec<&Item> = catalog.episodes.iter().filter(|e| e.parent == id).collect();
+    eps.sort_by_key(|e| (e.season, e.episode, e.num));
+    let mut seasons: Vec<xtream::Season> = Vec::new();
+    for e in eps {
+        if seasons.last().map(|s| s.number != e.season as i64).unwrap_or(true) {
+            seasons.push(xtream::Season { number: e.season as i64, episodes: Vec::new() });
+        }
+        let s = seasons.last_mut().unwrap();
+        let num = if e.episode > 0 { e.episode as i64 } else { s.episodes.len() as i64 + 1 };
+        // un épisode sans titre propre reprend le nom de la série : on évite de le répéter
+        let title = if e.name.to_lowercase() == show.name.to_lowercase() { String::new() } else { e.name.clone() };
+        s.episodes.push(xtream::Episode { id: e.id.clone(), num, title, ext: e.ext.clone(), image: e.logo.clone(), ..Default::default() });
+    }
+    Ok(xtream::SeriesInfo { name: show.name.clone(), cover: show.logo.clone(), seasons, ..Default::default() })
 }
 
 #[tauri::command]
@@ -1010,8 +1052,12 @@ fn direct_url(
             _ => Err("Type de média inconnu".into()),
         }
     } else {
-        let k = if kind == "episode" { "series" } else { kind };
-        let it = find_item(&catalog, k, id).ok_or("Élément introuvable dans la playlist")?;
+        let it = if kind == "episode" {
+            catalog.episodes.iter().find(|i| i.id == id)
+        } else {
+            find_item(&catalog, kind, id)
+        }
+        .ok_or("Élément introuvable dans la playlist")?;
         Ok((it.url.clone(), it.ext.clone()))
     }
 }
@@ -1654,5 +1700,27 @@ mod epg_url_tests {
         // l'adresse saisie dans les réglages reste prioritaire
         let s2 = Settings { xmltv_url: "http://moi/guide.xml".into(), ..Default::default() };
         assert_eq!(epg_url(&m3u("http://h/list.m3u"), &s2, &c).unwrap(), "http://moi/guide.xml");
+    }
+}
+
+#[cfg(test)]
+mod serie_m3u_tests {
+    use super::*;
+
+    #[test]
+    fn fiche_serie_depuis_une_playlist() {
+        let p = crate::m3u::parse("#EXTM3U\n#EXTINF:-1 group-title=\"S\",Absentia S02 E01\nhttp://h/series/1.mkv\n#EXTINF:-1 group-title=\"S\",Absentia S01 E02\nhttp://h/series/2.mkv\n#EXTINF:-1 group-title=\"S\",Absentia S01 E01\nhttp://h/series/3.mkv\n#EXTINF:-1 group-title=\"S\",Dark S01E01\nhttp://h/series/4.mkv\n");
+        let mut c = Catalog { series: p.series, series_cats: p.series_cats, episodes: p.episodes, ..Default::default() };
+        c.prepare();
+        assert_eq!(c.series.len(), 2);
+        assert_eq!(c.series_cats[0].count, 2, "la catégorie compte des séries, pas des épisodes");
+        let absentia = c.series.iter().find(|s| s.name == "Absentia").unwrap().id.clone();
+        let info = series_info_from(&c, &absentia).unwrap();
+        assert_eq!(info.name, "Absentia");
+        let nums: Vec<(i64, Vec<i64>)> = info.seasons.iter().map(|s| (s.number, s.episodes.iter().map(|e| e.num).collect())).collect();
+        assert_eq!(nums, vec![(1, vec![1, 2]), (2, vec![1])], "saisons et épisodes triés");
+        // l'épisode se retrouve par son id pour la lecture
+        let ep = &info.seasons[0].episodes[0];
+        assert!(c.episodes.iter().any(|e| e.id == ep.id && e.url.ends_with("3.mkv")));
     }
 }

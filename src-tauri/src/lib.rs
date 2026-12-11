@@ -5,6 +5,7 @@ mod m3u;
 mod models;
 mod proxy;
 mod store;
+mod keys;
 mod tmdb;
 mod xtream;
 
@@ -113,6 +114,7 @@ pub fn run() {
             commands::get_vod_info,
             commands::get_tmdb_info,
             commands::check_tmdb_key,
+            commands::check_tvdb_key,
             commands::get_series_info,
             commands::get_epg,
             commands::toggle_favorite,

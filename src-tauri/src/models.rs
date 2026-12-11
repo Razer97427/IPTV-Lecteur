@@ -33,6 +33,8 @@ pub struct Settings {
     pub last_profile: String,
     /// Clé API TMDB (secours pour descriptions / affiches). Vide = désactivé.
     pub tmdb_key: String,
+    /// Clé API TVDB v4 (secours, après TMDB). Vide = désactivé.
+    pub tvdb_key: String,
     /// Fréquence de mise à jour du catalogue en heures (0 = manuelle uniquement).
     pub refresh_hours: u32,
     /// Onglet affiché après la connexion.
@@ -61,6 +63,7 @@ impl Default for Settings {
             auto_connect: true,
             last_profile: String::new(),
             tmdb_key: String::new(),
+            tvdb_key: String::new(),
             refresh_hours: 6,
             start_tab: "home".into(),
             max_downloads: 2,
@@ -110,8 +113,19 @@ pub struct Item {
     /// Jours de rattrapage (replay) proposés par le fournisseur pour cette chaîne (0 = aucun).
     #[serde(default)]
     pub archive: u32,
+    /// Épisode (playlist M3U) : id de la série à laquelle il appartient, saison et numéro.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub parent: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub season: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub episode: u32,
     #[serde(skip)]
     pub lname: String,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -122,6 +136,9 @@ pub struct Catalog {
     pub live: Vec<Item>,
     pub vod: Vec<Item>,
     pub series: Vec<Item>,
+    /// Épisodes des séries d'une playlist M3U (la liste `series` ne contient que les séries elles-mêmes).
+    #[serde(default)]
+    pub episodes: Vec<Item>,
     pub fetched_at: i64,
     /// Adresse du guide XMLTV annoncée par la playlist M3U (`url-tvg`), s'il y en a une.
     #[serde(default)]
@@ -154,6 +171,9 @@ impl Catalog {
         fill(&mut self.live, &mut self.live_cats, "live");
         fill(&mut self.vod, &mut self.vod_cats, "vod");
         fill(&mut self.series, &mut self.series_cats, "series");
+        for e in self.episodes.iter_mut() {
+            e.kind = "episode".into();
+        }
         // masque les catégories vides
         self.live_cats.retain(|c| c.count > 0);
         self.vod_cats.retain(|c| c.count > 0);

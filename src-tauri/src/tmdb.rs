@@ -1,5 +1,5 @@
 //! Secours description / affiche / fond quand le fournisseur IPTV n'en envoie pas.
-//! TMDB si l'utilisateur a saisi sa clé (Réglages, jamais écrite dans les erreurs ni les logs), sinon Cinemeta (sans clé).
+//! Ordre : TMDB (clé de l'utilisateur), puis TVDB (clé de l'utilisateur), puis Cinemeta (sans clé). Les clés ne sont jamais écrites dans les erreurs ni les logs.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -18,6 +18,10 @@ pub struct TmdbInfo {
     pub backdrop: String,
     pub rating: String,
     pub year: String,
+    /// "tmdb" | "tvdb" | "cinemeta" : d'où vient la fiche (Cinemeta est en anglais).
+    pub source: &'static str,
+    /// Le résumé n'existe pas en français : c'est l'anglais (ou rien).
+    pub english_only: bool,
 }
 
 fn http() -> &'static reqwest::Client {
@@ -160,20 +164,156 @@ fn to_info(kind_tv: bool, r: &Value, plot: String) -> TmdbInfo {
         backdrop: img("w1280", &r["backdrop_path"]),
         rating,
         year: date.chars().take(4).collect(),
+        source: "tmdb",
+        english_only: false,
     }
 }
 
 /// Cherche un film (`kind` = "vod") ou une série (`kind` = "series").
 /// Clé TMDB renseignée → TMDB (en français) ; sinon, ou si TMDB ne trouve rien / échoue → Cinemeta (sans clé, surtout en anglais).
-pub async fn lookup(key: &str, kind: &str, raw_title: &str, year_hint: Option<&str>) -> Result<Option<TmdbInfo>, String> {
+/// `french_only` : n'interroge que TMDB / TVDB (pas Cinemeta, en anglais) ; sert à corriger une description du fournisseur.
+pub async fn lookup(key: &str, tvdb_key: &str, kind: &str, raw_title: &str, year_hint: Option<&str>, french_only: bool) -> Result<Option<TmdbInfo>, String> {
     let key = key.trim();
+    // meilleure fiche trouvée jusqu'ici, tant qu'aucune n'a de résumé français
+    let mut best: Option<TmdbInfo> = None;
     if !key.is_empty() {
         match lookup_tmdb(key, kind, raw_title, year_hint).await {
-            Ok(Some(i)) => return Ok(Some(i)),
-            Ok(None) | Err(_) => {} // on tente Cinemeta plutôt que de ne rien afficher
+            Ok(Some(i)) if !i.english_only => return Ok(Some(i)),
+            Ok(Some(i)) => best = Some(i),
+            Ok(None) | Err(_) => {} // on tente la source suivante plutôt que de ne rien afficher
         }
     }
-    lookup_cinemeta(kind, raw_title, year_hint).await
+    let tvdb_key = tvdb_key.trim();
+    if !tvdb_key.is_empty() {
+        match lookup_tvdb(tvdb_key, kind, raw_title, year_hint).await {
+            // TVDB a le résumé français que TMDB n'a pas : on le greffe sur la fiche TMDB (affiche, fond, note)
+            Ok(Some(t)) if !t.english_only => {
+                return Ok(Some(match best {
+                    Some(mut b) => {
+                        b.plot = t.plot;
+                        b.source = "tvdb";
+                        b.english_only = false;
+                        b
+                    }
+                    None => t,
+                }));
+            }
+            Ok(Some(t)) if best.is_none() => best = Some(t),
+            Ok(Some(_)) | Ok(None) | Err(_) => {}
+        }
+    }
+    if french_only {
+        return Ok(None); // pas de français disponible : on laisse la description du fournisseur
+    }
+    if let Some(b) = best.as_ref().filter(|b| !b.plot.is_empty()) {
+        return Ok(Some(b.clone()));
+    }
+    Ok(lookup_cinemeta(kind, raw_title, year_hint).await?.or(best))
+}
+
+// ---------------------------------------------------------------- TVDB v4 (clé de l'utilisateur)
+
+const TVDB: &str = "https://api4.thetvdb.com/v4";
+
+/// Jeton de connexion TVDB (valable environ un mois) : on le garde 12 h en mémoire, par clé.
+fn tvdb_token_cache() -> &'static Mutex<Option<(String, String, std::time::Instant)>> {
+    static C: OnceLock<Mutex<Option<(String, String, std::time::Instant)>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(None))
+}
+
+async fn tvdb_login(key: &str) -> Result<String, String> {
+    if let Some((k, t, at)) = tvdb_token_cache().lock().unwrap().as_ref() {
+        if k == key && at.elapsed() < Duration::from_secs(12 * 3600) {
+            return Ok(t.clone());
+        }
+    }
+    let resp = http()
+        .post(format!("{TVDB}/login"))
+        .json(&serde_json::json!({ "apikey": key }))
+        .send()
+        .await
+        .map_err(|e| format!("TVDB injoignable : {}", e.without_url()))?;
+    let status = resp.status().as_u16();
+    if status == 401 || status == 403 {
+        return Err("Clé TVDB invalide".into());
+    }
+    if !(200..300).contains(&status) {
+        return Err(format!("TVDB a répondu {status}"));
+    }
+    let v: Value = resp.json().await.map_err(|e| format!("Réponse TVDB illisible : {}", e.without_url()))?;
+    let token = v["data"]["token"].as_str().filter(|t| !t.is_empty()).ok_or("TVDB n'a pas renvoyé de jeton")?.to_string();
+    *tvdb_token_cache().lock().unwrap() = Some((key.to_string(), token.clone(), std::time::Instant::now()));
+    Ok(token)
+}
+
+/// Vérifie une clé TVDB (bouton « Tester » des réglages).
+pub async fn check_tvdb(key: &str) -> Result<(), String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("Aucune clé saisie".into());
+    }
+    tvdb_login(key).await.map(|_| ())
+}
+
+/// Transforme un résultat de recherche TVDB (`/search`) en fiche. Résumé et titre en français si disponibles.
+fn tvdb_info(r: &Value) -> TmdbInfo {
+    let s = |v: &Value| v.as_str().unwrap_or("").trim().to_string();
+    let plot = [&r["overviews"]["fra"], &r["overview"], &r["overviews"]["eng"]].iter().map(|v| s(v)).find(|p| !p.is_empty()).unwrap_or_default();
+    let title = [&r["translations"]["fra"], &r["name"]].iter().map(|v| s(v)).find(|p| !p.is_empty()).unwrap_or_default();
+    let poster = { let p = s(&r["image_url"]); if p.is_empty() { s(&r["thumbnail"]) } else { p } };
+    TmdbInfo { title, plot, poster, backdrop: String::new(), rating: String::new(), year: s(&r["year"]).chars().take(4).collect(), source: "tvdb", english_only: s(&r["overviews"]["fra"]).is_empty() }
+}
+
+/// Choisit le meilleur résultat : même nom (VO ou français) + même année, puis même année, puis même nom, puis le premier.
+fn pick_tvdb<'a>(res: &'a [Value], title: &str, year: Option<&str>) -> Option<&'a Value> {
+    let t = title.to_lowercase();
+    let same_name = |m: &&Value| {
+        [&m["name"], &m["translations"]["fra"]].iter().any(|n| n.as_str().map(|n| n.to_lowercase() == t).unwrap_or(false))
+    };
+    let yr = |m: &Value| m["year"].as_str().unwrap_or("").chars().take(4).collect::<String>();
+    if let Some(y) = year {
+        if let Some(m) = res.iter().find(|m| same_name(m) && yr(m) == y) {
+            return Some(m);
+        }
+        if let Some(m) = res.iter().find(|m| yr(m) == y) {
+            return Some(m);
+        }
+    }
+    res.iter().find(same_name).or_else(|| res.first())
+}
+
+async fn lookup_tvdb(key: &str, kind: &str, raw_title: &str, year_hint: Option<&str>) -> Result<Option<TmdbInfo>, String> {
+    let tv = kind == "series";
+    let (title, year_in_name) = clean_title(raw_title);
+    if title.is_empty() {
+        return Ok(None);
+    }
+    let year = year_hint.filter(|y| is_year(y)).map(|s| s.to_string()).or(year_in_name);
+    let ck = format!("tvdb|{kind}|{}|{}", title.to_lowercase(), year.clone().unwrap_or_default());
+    if let Some(hit) = cache().lock().unwrap().get(&ck) {
+        return Ok(hit.clone());
+    }
+    let token = tvdb_login(key).await?;
+    let resp = http()
+        .get(format!("{TVDB}/search"))
+        .bearer_auth(&token)
+        .query(&[("query", title.as_str()), ("type", if tv { "series" } else { "movie" }), ("language", "fra")])
+        .send()
+        .await
+        .map_err(|e| format!("TVDB injoignable : {}", e.without_url()))?;
+    let status = resp.status().as_u16();
+    if status == 401 {
+        *tvdb_token_cache().lock().unwrap() = None; // jeton expiré : on se reconnectera
+        return Err("Session TVDB expirée".into());
+    }
+    if !(200..300).contains(&status) {
+        return Err(format!("TVDB a répondu {status}"));
+    }
+    let v: Value = resp.json().await.map_err(|e| format!("Réponse TVDB illisible : {}", e.without_url()))?;
+    let results = v["data"].as_array().cloned().unwrap_or_default();
+    let info = pick_tvdb(&results, &title, year.as_deref()).map(tvdb_info).filter(|i| !i.title.is_empty());
+    cache().lock().unwrap().insert(ck, info.clone());
+    Ok(info)
 }
 
 async fn lookup_tmdb(key: &str, kind: &str, raw_title: &str, year_hint: Option<&str>) -> Result<Option<TmdbInfo>, String> {
@@ -214,6 +354,7 @@ async fn lookup_tmdb(key: &str, kind: &str, raw_title: &str, year_hint: Option<&
     };
 
     let mut plot = r["overview"].as_str().unwrap_or("").trim().to_string();
+    let french_missing = plot.is_empty();
     if plot.is_empty() {
         // pas de résumé en français : on prend la version anglaise plutôt que rien
         if let Some(id) = r["id"].as_i64() {
@@ -221,7 +362,8 @@ async fn lookup_tmdb(key: &str, kind: &str, raw_title: &str, year_hint: Option<&
             plot = d["overview"].as_str().unwrap_or("").trim().to_string();
         }
     }
-    let info = to_info(tv, &r, plot);
+    let mut info = to_info(tv, &r, plot);
+    info.english_only = french_missing;
     cache().lock().unwrap().insert(ck, Some(info.clone()));
     Ok(Some(info))
 }
@@ -289,6 +431,8 @@ async fn lookup_cinemeta(kind: &str, raw_title: &str, year_hint: Option<&str>) -
         backdrop: pick("background"),
         rating,
         year: full["year"].as_str().or(full["releaseInfo"].as_str()).or(m["releaseInfo"].as_str()).unwrap_or("").chars().take(4).collect(),
+        source: "cinemeta",
+        english_only: true,
     };
     cache().lock().unwrap().insert(ck, Some(info.clone()));
     Ok(Some(info))
@@ -307,19 +451,51 @@ mod tests {
         assert_eq!(clean_title("2012"), ("2012".into(), None));
     }
 
+    #[test]
+    fn resultats_tvdb() {
+        let res: Vec<Value> = serde_json::from_str(r#"[
+          {"name":"Absentia 2","year":"2011","image_url":"http://i/x.jpg","overview":"x"},
+          {"name":"Absentia","year":"2017","translations":{"fra":"Absentia FR"},"overviews":{"fra":"Résumé français","eng":"English"},"overview":"English","image_url":"https://artworks.thetvdb.com/p.jpg"}
+        ]"#).unwrap();
+        let m = pick_tvdb(&res, "absentia", Some("2017")).unwrap();
+        let i = tvdb_info(m);
+        assert_eq!((i.title.as_str(), i.plot.as_str(), i.year.as_str()), ("Absentia FR", "Résumé français", "2017"));
+        assert_eq!(i.poster, "https://artworks.thetvdb.com/p.jpg");
+        // sans année : le nom identique l'emporte sur le premier résultat
+        assert_eq!(pick_tvdb(&res, "Absentia", None).unwrap()["year"], "2017");
+        // sans traduction : retombe sur l'anglais
+        assert_eq!(tvdb_info(&res[0]).plot, "x");
+        assert!(tvdb_info(&res[0]).english_only && !tvdb_info(&res[1]).english_only);
+    }
+
+    /// Avec la clé intégrée (keys.rs) : le résumé doit être en français et venir de TMDB.
+    #[tokio::test]
+    #[ignore]
+    async fn francais_reel() {
+        let k = crate::keys::TMDB_KEY;
+        if k.is_empty() { return; }
+        let i = lookup(k, "", "vod", "Inception", Some("2010"), true).await.unwrap().expect("trouvé");
+        println!("{} | {}", i.source, i.plot.chars().take(60).collect::<String>());
+        assert_eq!(i.source, "tmdb");
+        assert!(i.plot.contains("Cobb"), "résumé attendu en français");
+        assert!(!i.plot.starts_with("Cobb, a thief"), "ne doit pas être l'anglais");
+    }
+
     /// Test réseau (lancé à la main : `cargo test cinemeta -- --ignored --nocapture`).
     #[tokio::test]
     #[ignore]
     async fn cinemeta_reel() {
-        let i = lookup("", "vod", "FR - Inception (2010) 4K MULTI", None).await.unwrap().expect("trouvé");
+        let i = lookup("", "", "vod", "FR - Inception (2010) 4K MULTI", None, false).await.unwrap().expect("trouvé");
         println!("{} | {} | {} | {}", i.title, i.year, i.rating, i.plot.chars().take(80).collect::<String>());
         assert_eq!(i.title, "Inception");
         assert!(!i.plot.is_empty() && !i.poster.is_empty());
-        let s = lookup("", "series", "Breaking Bad", None).await.unwrap().expect("série trouvée");
+        let s = lookup("", "", "series", "Breaking Bad", None, false).await.unwrap().expect("série trouvée");
         assert_eq!(s.title, "Breaking Bad");
-        assert!(lookup("", "vod", "Zzzqqxx introuvable 987", None).await.unwrap().is_none());
+        assert!(lookup("", "", "vod", "Zzzqqxx introuvable 987", None, false).await.unwrap().is_none());
         // une clé TMDB invalide ne doit pas empêcher le secours Cinemeta
-        let k = lookup("cle-bidon", "vod", "Inception", Some("2010")).await.unwrap().expect("secours");
+        let k = lookup("cle-bidon", "cle-bidon", "vod", "Inception", Some("2010"), false).await.unwrap().expect("secours");
         assert_eq!(k.title, "Inception");
+        // « français seulement » sans clé valable : rien (jamais d'anglais pour corriger le fournisseur)
+        assert!(lookup("", "", "vod", "Inception", None, true).await.unwrap().is_none());
     }
 }

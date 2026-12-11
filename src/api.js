@@ -44,8 +44,9 @@ export const api = {
   getItems: ({ kind, cat = "all", query = "", sort = null, offset = 0, limit = 60 }) =>
     invoke("get_items", { kind, cat, query, sort, offset, limit }),
   getVodInfo: (id) => invoke("get_vod_info", { id }),
-  getTmdb: (kind, title, year) => invoke("get_tmdb_info", { kind, title, year: year ? String(year) : null }),
+  getTmdb: (kind, title, year, frenchOnly = false) => invoke("get_tmdb_info", { kind, title, year: year ? String(year) : null, frenchOnly }),
   checkTmdbKey: (key) => invoke("check_tmdb_key", { key }),
+  checkTvdbKey: (key) => invoke("check_tvdb_key", { key }),
   getSeriesInfo: (id) => invoke("get_series_info", { id }),
   getEpg: (id) => invoke("get_epg", { id }),
   toggleFavorite: (kind, id) => invoke("toggle_favorite", { kind, id }),
