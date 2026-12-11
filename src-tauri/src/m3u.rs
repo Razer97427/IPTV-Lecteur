@@ -8,6 +8,8 @@ pub struct M3u {
     pub live: Vec<Item>,
     pub vod: Vec<Item>,
     pub series: Vec<Item>,
+    /// Guide XMLTV annoncé dans l'en-tête `#EXTM3U url-tvg="…"`.
+    pub epg_url: String,
 }
 
 /// Extrait la valeur de `key="..."` d'une ligne #EXTINF.
@@ -31,6 +33,17 @@ fn ext_of(url: &str) -> String {
         .to_lowercase()
 }
 
+/// Adresse du guide dans l'en-tête (`url-tvg`, `x-tvg-url` ou `tvg-url`). Plusieurs adresses séparées par des virgules : on prend la première.
+fn header_epg(line: &str) -> String {
+    for key in ["url-tvg", "x-tvg-url", "tvg-url"] {
+        let v = attr(line, key);
+        if let Some(first) = v.split(',').map(|s| s.trim()).find(|s| s.starts_with("http")) {
+            return first.to_string();
+        }
+    }
+    String::new()
+}
+
 pub fn parse(text: &str) -> M3u {
     let mut out = M3u {
         live_cats: vec![],
@@ -39,6 +52,7 @@ pub fn parse(text: &str) -> M3u {
         live: vec![],
         vod: vec![],
         series: vec![],
+        epg_url: String::new(),
     };
     let mut cat_seen: [HashMap<String, ()>; 3] = [HashMap::new(), HashMap::new(), HashMap::new()];
 
@@ -53,7 +67,9 @@ pub fn parse(text: &str) -> M3u {
         if line.is_empty() {
             continue;
         }
-        if let Some(rest) = line.strip_prefix("#EXTINF") {
+        if line.starts_with("#EXTM3U") {
+            out.epg_url = header_epg(line);
+        } else if let Some(rest) = line.strip_prefix("#EXTINF") {
             logo = attr(rest, "tvg-logo");
             group = attr(rest, "group-title");
             tvg = attr(rest, "tvg-id");
@@ -126,5 +142,15 @@ mod tests {
         assert_eq!(m.live[0].cat, "News");
         assert_eq!(m.vod.len(), 1);
         assert_eq!(m.vod[0].ext, "mkv");
+        assert_eq!(m.epg_url, "");
+    }
+
+    #[test]
+    fn guide_dans_l_entete() {
+        let m = parse("#EXTM3U url-tvg=\"http://g.example/epg.xml.gz, http://autre/x.xml\" x-tvg-url=\"http://ignore\"\n#EXTINF:-1,A\nhttp://h/1.m3u8\n");
+        assert_eq!(m.epg_url, "http://g.example/epg.xml.gz");
+        let m = parse("#EXTM3U x-tvg-url=\"https://g.example/e.xml\"\n#EXTINF:-1,A\nhttp://h/1.m3u8\n");
+        assert_eq!(m.epg_url, "https://g.example/e.xml");
+        assert_eq!(parse("#EXTM3U\n#EXTINF:-1,A\nhttp://h/1\n").epg_url, "");
     }
 }

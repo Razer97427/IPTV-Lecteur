@@ -168,7 +168,7 @@ export function createSettings(app) {
 
       h("h2", { class: "sec" }, "Guide des programmes"),
       h("div", { class: "card" },
-        h("div", { class: "set-row col" }, h("div", { class: "set-label" }, "Adresse XMLTV"), h("div", { class: "set-desc" }, "Facultatif avec Xtream (le guide du fournisseur est utilisé). Obligatoire pour une playlist M3U si tu veux le Guide TV."), xml),
+        h("div", { class: "set-row col" }, h("div", { class: "set-label" }, "Adresse XMLTV"), h("div", { class: "set-desc" }, "Facultatif : avec Xtream, ou une playlist M3U qui annonce son guide (url-tvg), l'adresse est trouvée toute seule. À renseigner seulement si le guide reste vide."), xml),
         h("div", { class: "set-row col" }, epgInfo, btnRow(reloadEpg))),
 
       h("h2", { class: "sec" }, "Contrôle parental"),

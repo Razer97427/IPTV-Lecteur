@@ -263,6 +263,7 @@ pub async fn connect(
                 vod: f.vod,
                 series: f.series,
                 fetched_at: now(),
+                epg_url: String::new(),
             })
         } else {
             fetch_m3u(&http, &profile).await
@@ -345,6 +346,7 @@ async fn fetch_m3u(http: &reqwest::Client, p: &Profile) -> Result<Catalog, Strin
         vod: parsed.vod,
         series: parsed.series,
         fetched_at: now(),
+        epg_url: parsed.epg_url,
     })
 }
 
@@ -1251,17 +1253,29 @@ pub fn import_backup(st: St, data: String) -> Result<usize, String> {
 
 // ---------------------------------------------------------------- guide des programmes (XMLTV)
 
-fn epg_url(profile: &Profile, settings: &Settings) -> Result<String, String> {
+/// Adresse du guide, par ordre de priorité : celle saisie dans les réglages, le guide Xtream du compte,
+/// puis pour une playlist M3U : `get.php?username=…&password=…` (= compte Xtream → `xmltv.php`), sinon `url-tvg` de la playlist.
+fn epg_url(profile: &Profile, settings: &Settings, catalog: &Catalog) -> Result<String, String> {
     if !settings.xmltv_url.trim().is_empty() {
         return Ok(settings.xmltv_url.trim().to_string());
     }
     if profile.kind == "xtream" {
-        let base = xtream::normalize_server(&profile.server);
-        let mut u = url::Url::parse(&format!("{base}/xmltv.php")).map_err(|e| format!("Adresse invalide : {e}"))?;
-        u.query_pairs_mut().append_pair("username", &profile.username).append_pair("password", &profile.password);
-        return Ok(u.to_string());
+        return Ok(xmltv_from(&profile.server, &profile.username, &profile.password)?);
     }
-    Err("Aucune adresse de guide : renseigne une URL XMLTV dans Réglages → Guide des programmes".into())
+    if let Some(p) = parse_m3u_link(profile.url.clone()) {
+        return xmltv_from(&p.server, &p.username, &p.password);
+    }
+    if catalog.epg_url.starts_with("http") {
+        return Ok(catalog.epg_url.clone());
+    }
+    Err("Aucune adresse de guide : cette playlist n'en annonce pas. Renseigne une URL XMLTV dans Réglages → Guide des programmes".into())
+}
+
+fn xmltv_from(server: &str, user: &str, pass: &str) -> Result<String, String> {
+    let base = xtream::normalize_server(server);
+    let mut u = url::Url::parse(&format!("{base}/xmltv.php")).map_err(|e| format!("Adresse invalide : {e}"))?;
+    u.query_pairs_mut().append_pair("username", user).append_pair("password", pass);
+    Ok(u.to_string())
 }
 
 #[tauri::command]
@@ -1297,7 +1311,7 @@ pub async fn load_epg(app: AppHandle, st: St<'_>, force: bool) -> Result<epg::Ep
 
 async fn load_epg_inner(app: &AppHandle, st: &AppState, profile: &Profile, catalog: &Catalog) -> Result<epg::EpgStatus, String> {
     let settings = st.settings.lock().unwrap().clone();
-    let url = epg_url(profile, &settings)?;
+    let url = epg_url(profile, &settings, catalog)?;
     let _ = app.emit("epg-progress", "Téléchargement du guide…".to_string());
     let bytes = epg::fetch(&client(st), &url).await?;
     let _ = app.emit("epg-progress", "Lecture du guide…".to_string());
@@ -1614,5 +1628,31 @@ pub fn tick(app: &AppHandle) {
             let _ = app.emit("reminder", r);
         }
         let _ = app.emit("planned-changed", ());
+    }
+}
+
+#[cfg(test)]
+mod epg_url_tests {
+    use super::*;
+
+    fn m3u(url: &str) -> Profile {
+        Profile { kind: "m3u".into(), url: url.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn guide_deduit_pour_une_playlist() {
+        let s = Settings::default();
+        let vide = Catalog::default();
+        // lien get.php = compte Xtream → xmltv.php avec les mêmes identifiants
+        let u = epg_url(&m3u("http://srv.example:8080/get.php?username=u1&password=p1&type=m3u_plus"), &s, &vide).unwrap();
+        assert_eq!(u, "http://srv.example:8080/xmltv.php?username=u1&password=p1");
+        // sinon : adresse annoncée par la playlist
+        let c = Catalog { epg_url: "http://g.example/epg.xml".into(), ..Default::default() };
+        assert_eq!(epg_url(&m3u("http://h/list.m3u"), &s, &c).unwrap(), "http://g.example/epg.xml");
+        // rien de connu : message clair
+        assert!(epg_url(&m3u("http://h/list.m3u"), &s, &vide).unwrap_err().contains("n'en annonce pas"));
+        // l'adresse saisie dans les réglages reste prioritaire
+        let s2 = Settings { xmltv_url: "http://moi/guide.xml".into(), ..Default::default() };
+        assert_eq!(epg_url(&m3u("http://h/list.m3u"), &s2, &c).unwrap(), "http://moi/guide.xml");
     }
 }

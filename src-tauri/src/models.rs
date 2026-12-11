@@ -123,6 +123,9 @@ pub struct Catalog {
     pub vod: Vec<Item>,
     pub series: Vec<Item>,
     pub fetched_at: i64,
+    /// Adresse du guide XMLTV annoncée par la playlist M3U (`url-tvg`), s'il y en a une.
+    #[serde(default)]
+    pub epg_url: String,
 }
 
 pub fn is_adult(name: &str) -> bool {
