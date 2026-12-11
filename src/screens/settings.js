@@ -1,0 +1,230 @@
+import { api, on } from "../api.js";
+import { h, fmtDate, toast, errMsg } from "../util.js";
+import { sheet } from "../nav.js";
+import { askPin, askText, ensureUnlocked } from "../dialogs.js";
+
+const HOURS = [["Manuelle uniquement", 0], ["Toutes les heures", 1], ["Toutes les 6 heures", 6], ["Toutes les 12 heures", 12], ["Une fois par jour", 24], ["Tous les 3 jours", 72], ["Une fois par semaine", 168]];
+const TABS = [["Accueil", "home"], ["Chaînes", "live"], ["Films", "vod"], ["Séries", "series"], ["Hors-ligne", "downloads"]];
+const fmtWhen = (ts) => (ts ? new Date(ts * 1000).toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" }) : "—");
+
+export function createSettings(app) {
+  const el = h("div", { class: "settings" });
+
+  async function mount() {
+    const s = await api.getSettings();
+    const account = await api.getAccount().catch(() => null);
+    const pin = await api.pinStatus().catch(() => ({ set: false, unlocked: false }));
+    const epg = await api.epgStatus().catch(() => ({ loaded: false }));
+    const save = async (msg = "Réglages enregistrés") => { try { await api.setSettings(s); toast(msg, 1200); app.settingsChanged && app.settingsChanged(); } catch (e) { toast(errMsg(e), 4000); throw e; } };
+
+    // ---- briques
+    const row = (label, desc, control, cls = "") =>
+      h("div", { class: "set-row " + cls }, h("div", null, h("div", { class: "set-label" }, label), desc ? h("div", { class: "set-desc" }, desc) : null), control);
+    const toggle = (label, desc, key, before) => {
+      const sw = h("button", { class: "switch" + (s[key] ? " on" : ""), onClick: async () => {
+        const next = !s[key];
+        if (before && !(await before(next))) return;
+        s[key] = next;
+        sw.classList.toggle("on", next);
+        try { await save(); } catch { s[key] = !next; sw.classList.toggle("on", !next); }
+      } }, h("i"));
+      return row(label, desc, sw);
+    };
+    const select = (label, desc, key, opts, numeric = false) => {
+      const sel = h("select", { onChange: () => { s[key] = numeric ? Number(sel.value) : sel.value; save(); } },
+        opts.map(([l, v]) => h("option", { value: v, selected: String(s[key]) === String(v) }, l)));
+      return row(label, desc, sel);
+    };
+    const btnRow = (...b) => h("div", { class: "row wrap pad-t" }, ...b);
+    const btn = (label, fn, cls = "ghost") => h("button", { class: "btn " + cls, onClick: fn }, label);
+
+    const ua = h("input", { value: s.user_agent, spellcheck: "false", autocapitalize: "off", onChange: () => { s.user_agent = ua.value.trim(); save(); } });
+    const uiSel = h("select", { onChange: () => { localStorage.setItem("ui_mode", uiSel.value); app.applyLayout(); toast("Interface mise à jour", 1200); } },
+      [["Automatique", "auto"], ["Téléphone", "phone"], ["TV / grand écran", "tv"]].map(([l, v]) => h("option", { value: v, selected: (localStorage.getItem("ui_mode") || "auto") === v }, l)));
+
+    // ---- TMDB
+    const tm = h("input", { type: "password", value: s.tmdb_key || "", placeholder: "Clé API TMDB (v3) ou jeton v4", spellcheck: "false", autocapitalize: "off", autocomplete: "off" });
+    const tmSave = async () => { s.tmdb_key = tm.value.trim(); await save(); };
+    const tmShow = btn("Afficher", () => { tm.type = tm.type === "password" ? "text" : "password"; });
+    const tmTest = btn("Tester & enregistrer", async () => {
+      try { await api.checkTmdbKey(tm.value.trim()); await tmSave(); toast("Clé TMDB valide, enregistrée", 2200); } catch (e) { toast(errMsg(e), 3500); }
+    });
+
+    // ---- guide XMLTV
+    const xml = h("input", { value: s.xmltv_url || "", placeholder: "Vide = guide du fournisseur Xtream", spellcheck: "false", autocapitalize: "off", onChange: () => { s.xmltv_url = xml.value.trim(); save(); } });
+    const epgInfo = h("div", { class: "set-desc" }, epg.loaded ? `Guide chargé : ${epg.channels} chaînes · ${epg.programmes} programmes · ${fmtWhen(epg.fetched_at)}` : "Le guide n'est pas encore chargé (il se charge à l'ouverture du Guide TV).");
+    const reloadEpg = btn("Recharger le guide", async () => {
+      reloadEpg.disabled = true;
+      epgInfo.textContent = "Chargement du guide…";
+      const un = await on("epg-progress", (t) => (epgInfo.textContent = t));
+      try {
+        const r = await api.loadEpg(true);
+        epgInfo.textContent = r.programmes ? `Guide chargé : ${r.channels} chaînes · ${r.programmes} programmes` : "Guide chargé mais vide : vérifie l'adresse XMLTV (ou ton fournisseur ne propose pas de guide).";
+      } catch (e) { epgInfo.textContent = errMsg(e); }
+      un();
+      reloadEpg.disabled = false;
+    });
+
+    // ---- contrôle parental
+    const newPin = async (old) => {
+      const a = await askPin({ title: "Nouveau code PIN", label: "4 à 8 chiffres" });
+      if (!a) return;
+      const b = await askPin({ title: "Confirme le code" });
+      if (b !== a) return toast("Les deux codes ne correspondent pas");
+      try { await api.setPin(old, a); toast("Code PIN enregistré", 1800); mount(); } catch (e) { toast(errMsg(e)); }
+    };
+    const changePin = async () => {
+      const old = pin.set ? await askPin({ title: "Code actuel" }) : "";
+      if (pin.set && !old) return;
+      if (pin.set) { try { if (!(await api.unlock(old))) return toast("Code incorrect"); } catch (e) { return toast(errMsg(e)); } }
+      newPin(old);
+    };
+    const removePin = async () => {
+      const old = await askPin({ title: "Code actuel" });
+      if (!old) return;
+      try { await api.setPin(old, ""); toast("Code PIN supprimé", 1800); mount(); } catch (e) { toast(errMsg(e)); }
+    };
+    const hiddenSheet = async () => {
+      const body = h("div", { class: "catlist" });
+      const layer = sheet({ title: "Éléments masqués", content: body });
+      const draw = async () => {
+        let list = [];
+        try { list = await api.listHidden(); } catch (e) { toast(errMsg(e)); }
+        const KIND = { live: "Chaîne", vod: "Film", series: "Série" };
+        body.replaceChildren(...(list.length ? list.map((x) =>
+          h("div", { class: "cat-row" }, h("span", null, `${x.what === "cat" ? "Catégorie" : KIND[x.kind] || x.kind} · ${x.name}`),
+            h("button", { class: "btn ghost sm", onClick: async () => {
+              if (x.what === "cat") await api.setCatFlag(x.kind, x.id, "hide", false); else await api.setItemHidden(x.kind, x.id, false);
+              app.settingsChanged && app.settingsChanged();
+              draw();
+            } }, "Restaurer"))) : [h("p", { class: "muted pad" }, "Rien n'est masqué.")]));
+      };
+      draw();
+      return layer;
+    };
+
+    // ---- données
+    const doExport = async () => {
+      try {
+        const txt = await api.exportBackup();
+        const a = h("a", { href: URL.createObjectURL(new Blob([txt], { type: "application/json" })), download: `iptv-lecteur-sauvegarde-${new Date().toISOString().slice(0, 10)}.json` });
+        document.body.append(a);
+        a.click();
+        a.remove();
+        toast("Sauvegarde générée (si rien ne se télécharge, utilise « Copier »)", 3500);
+      } catch (e) { toast(errMsg(e)); }
+    };
+    const doCopy = async () => {
+      try { await navigator.clipboard.writeText(await api.exportBackup()); toast("Sauvegarde copiée dans le presse-papiers", 2500); } catch (e) { toast("Copie impossible : " + errMsg(e), 3500); }
+    };
+    const restore = async (text) => {
+      try {
+        const n = await api.importBackup(text);
+        toast(`Sauvegarde restaurée (${n} profil${n > 1 ? "s" : ""}). Reconnexion…`, 3000);
+        setTimeout(() => app.logout(), 600);
+      } catch (e) { toast(errMsg(e), 4500); }
+    };
+    const fileIn = h("input", { type: "file", accept: ".json,application/json", class: "hidden", onChange: async () => {
+      const f = fileIn.files?.[0];
+      if (f) restore(await f.text());
+    } });
+    const doPaste = async () => {
+      const t = await askText({ title: "Restaurer une sauvegarde", label: "Colle ici le texte complet de la sauvegarde.", placeholder: "{ … }", ok: "Restaurer" });
+      if (t) restore(t);
+    };
+
+    const p = app.profile || {};
+    el.replaceChildren(
+      h("h2", { class: "sec" }, "Compte"),
+      h("div", { class: "card" },
+        h("div", { class: "kv" }, h("span", null, "Profil"), h("b", null, p.name || "—")),
+        account ? [
+          h("div", { class: "kv" }, h("span", null, "Statut"), h("b", null, account.status || "—")),
+          h("div", { class: "kv" }, h("span", null, "Expiration"), h("b", null, account.exp_date ? fmtDate(account.exp_date) : "Illimité")),
+          h("div", { class: "kv" }, h("span", null, "Connexions"), h("b", null, `${account.active_connections || 0} / ${account.max_connections || "?"}`)),
+        ] : null,
+        app.counts ? h("div", { class: "kv" }, h("span", null, "Catalogue"), h("b", null, `${app.counts.live} chaînes · ${app.counts.vod} films · ${app.counts.series} séries`)) : null,
+        h("div", { class: "kv" }, h("span", null, "Dernière mise à jour"), h("b", null, fmtWhen(app.fetchedAt)))),
+      h("div", { class: "row wrap" },
+        btn("Actualiser le catalogue", () => app.reload(true), ""),
+        btn("Changer de profil", () => app.logout())),
+
+      h("h2", { class: "sec" }, "Catalogue & démarrage"),
+      h("div", { class: "card" },
+        select("Mise à jour du catalogue", "Fréquence à laquelle la liste des chaînes, films et séries est retéléchargée. L'app l'actualise aussi en arrière-plan quand elle reste ouverte.", "refresh_hours", HOURS, true),
+        select("Écran de démarrage", "Onglet affiché après la connexion.", "start_tab", TABS),
+        toggle("Connexion automatique au lancement", "Rouvre directement le dernier profil.", "auto_connect")),
+
+      h("h2", { class: "sec" }, "Lecture"),
+      h("div", { class: "card" },
+        select("Format des chaînes en direct", "HLS est plus compatible ; TS démarre parfois plus vite.", "live_format", [["HLS (m3u8)", "m3u8"], ["MPEG-TS", "ts"]]),
+        toggle("Reconnexion automatique", "Relance le flux (jusqu'à 5 essais) quand il coupe ou se fige.", "auto_reconnect"),
+        toggle("Épisode suivant automatique", "À la fin d'un épisode, enchaîne le suivant après un décompte de 8 secondes.", "auto_next"),
+        h("div", { class: "set-row col" }, h("div", { class: "set-label" }, "User-Agent"), h("div", { class: "set-desc" }, "Certains fournisseurs n'acceptent que certains lecteurs (VLC par défaut)."), ua)),
+
+      h("h2", { class: "sec" }, "Téléchargements"),
+      h("div", { class: "card" },
+        select("Téléchargements simultanés", "Les téléchargements en plus attendent leur tour. Les enregistrements de chaînes ne comptent pas dans cette limite.", "max_downloads", [["1", 1], ["2", 2], ["3", 3], ["4", 4]], true)),
+
+      h("h2", { class: "sec" }, "Guide des programmes"),
+      h("div", { class: "card" },
+        h("div", { class: "set-row col" }, h("div", { class: "set-label" }, "Adresse XMLTV"), h("div", { class: "set-desc" }, "Facultatif avec Xtream (le guide du fournisseur est utilisé). Obligatoire pour une playlist M3U si tu veux le Guide TV."), xml),
+        h("div", { class: "set-row col" }, epgInfo, btnRow(reloadEpg))),
+
+      h("h2", { class: "sec" }, "Contrôle parental"),
+      h("div", { class: "card" },
+        h("div", { class: "set-row col" },
+          h("div", { class: "set-label" }, pin.set ? "Code PIN actif" + (pin.unlocked ? " · déverrouillé" : "") : "Aucun code PIN"),
+          h("div", { class: "set-desc" }, "Le code verrouille les catégories de ton choix (appui long sur une catégorie → Verrouiller) et protège l'affichage des catégories adultes."),
+          btnRow(
+            btn(pin.set ? "Changer le code" : "Définir un code PIN", changePin, ""),
+            pin.set ? btn("Supprimer le code", removePin) : null,
+            pin.set && !pin.unlocked ? btn("Déverrouiller 30 min", async () => { if (await ensureUnlocked(api, toast)) { app.settingsChanged && app.settingsChanged(); mount(); } }) : null,
+            pin.set && pin.unlocked ? btn("Verrouiller maintenant", async () => { await api.lockNow(); app.settingsChanged && app.settingsChanged(); mount(); }) : null)),
+        toggle("Masquer les catégories adultes", "Cache les catégories dont le nom l'indique (+18, adult, xxx…). Si tu les affiches et qu'un code PIN existe, elles sont verrouillées.", "hide_adult",
+          async (next) => (next || !pin.set || pin.unlocked || (await ensureUnlocked(api, toast, "Code requis pour afficher les catégories adultes")))),
+        toggle("Cacher les catégories verrouillées", "Elles n'apparaissent plus dans la liste tant que le code n'a pas été saisi.", "hide_locked"),
+        h("div", { class: "set-row" }, h("div", null, h("div", { class: "set-label" }, "Éléments masqués"), h("div", { class: "set-desc" }, "Chaînes, films, séries et catégories que tu as masqués.")), btn("Gérer", hiddenSheet))),
+
+      h("h2", { class: "sec" }, "Interface"),
+      h("div", { class: "card" },
+        row("Mode d'affichage", "Automatique détecte Android TV et les grands écrans. TV : menu latéral, navigation à la télécommande.", uiSel)),
+
+      h("h2", { class: "sec" }, "Réseau"),
+      h("div", { class: "card" },
+        toggle("Accepter les certificats invalides", "À n'activer que si ton serveur HTTPS a un certificat auto-signé.", "accept_invalid_certs")),
+
+      h("h2", { class: "sec" }, "Descriptions & affiches"),
+      h("div", { class: "card" },
+        h("div", { class: "set-row col" },
+          h("div", { class: "set-label" }, "Descriptions & affiches · clé TMDB (facultatif)"),
+          h("div", { class: "set-desc" }, "Optionnel. Quand ton fournisseur n'envoie pas de description, l'app en cherche une automatiquement avec le titre : par défaut sur Cinemeta (sans clé, surtout en anglais). Si tu saisis une clé TMDB (gratuite : themoviedb.org → Paramètres → API), elle est utilisée en priorité, en français ; Cinemeta reste le secours. Seuls les titres consultés sont envoyés."),
+          tm,
+          h("div", { class: "row wrap" }, tmTest, tmShow, btn("Effacer", () => { tm.value = ""; tmSave(); }))),
+        h("p", { class: "muted small pad" }, "This product uses the TMDB API but is not endorsed or certified by TMDB.")),
+
+      h("h2", { class: "sec" }, "Données"),
+      h("div", { class: "card" },
+        h("div", { class: "set-row col" },
+          h("div", { class: "set-label" }, "Sauvegarde et restauration"),
+          h("div", { class: "set-desc" }, "Profils (avec leurs mots de passe, en clair), réglages, favoris, groupes et historique. Garde ce fichier privé."),
+          btnRow(btn("Enregistrer un fichier", doExport, ""), btn("Copier le texte", doCopy), btn("Restaurer un fichier", () => fileIn.click()), btn("Restaurer (coller)", doPaste)),
+          fileIn),
+        h("div", { class: "set-row col" },
+          h("div", { class: "set-label" }, "Nettoyage"),
+          btnRow(
+            btn("Effacer l'historique de lecture", async () => {
+              if (!confirm("Effacer l'historique de lecture et les chaînes récentes ?")) return;
+              await api.clearHistory(); toast("Historique effacé", 1500); app.settingsChanged && app.settingsChanged();
+            }),
+            btn("Vider le cache du catalogue", async () => {
+              if (!confirm("Vider le cache et retélécharger le catalogue ?")) return;
+              await api.clearCatalogCache(); app.reload(true);
+            })))),
+
+      h("p", { class: "muted small pad" }, "IPTV Lecteur ne fournit aucun contenu : utilise uniquement des abonnements dont tu disposes légalement.")
+    );
+  }
+
+  return { el, mount, refresh: mount, destroy() {} };
+}

@@ -1,0 +1,693 @@
+import Hls from "hls.js";
+import mpegts from "mpegts.js";
+import { api } from "./api.js";
+import { h, icon, fmtTime, fmtClock, toast, errMsg } from "./util.js";
+import { openLayer, sheet } from "./nav.js";
+
+let current = null; // un seul lecteur à la fois
+
+/**
+ * Ouvre le lecteur plein écran.
+ * @param {object} o
+ *  kind: 'live' | 'vod' | 'episode' | 'series' | 'local'
+ *  id, title, subtitle, logo, ext, seriesId
+ *  ctx: {kind,cat,query,sort,index,total}  → zapping des chaînes
+ *  localId: id d'un téléchargement terminé
+ *  localExt: extension du fichier local
+ */
+export async function openPlayer(o) {
+  if (current) current.destroy();
+  const isLive = o.kind === "live" && !o.catchup; // un replay (rattrapage) se comporte comme un film
+  let cfg = { auto_next: true, auto_reconnect: true };
+  const state = {
+    o: { ...o },
+    fmtOverride: null,
+    triedAlt: false,
+    hls: null,
+    mp: null,
+    saveTimer: 0,
+    epgTimer: 0,
+    uiTimer: 0,
+    sleepTimer: 0,
+    wake: null,
+    seeking: false,
+    aspect: 0,
+    recording: null,
+    retry: 0,
+    retryTimer: 0,
+    okTimer: 0,
+    wd: 0,
+    lastT: -1,
+    lastChange: Date.now(),
+    epIndex: typeof o.epIndex === "number" ? o.epIndex : -1,
+    num: "",
+    numTimer: 0,
+    subCues: [],
+    subDelay: 0,
+    subTrack: null,
+    nextTimer: 0,
+  };
+  const eps = o.kind === "episode" && Array.isArray(o.episodes) && o.episodes.length > 1 ? o.episodes : null;
+
+  // ---------------------------------------------------------------- DOM
+  const video = h("video", { playsinline: true, "webkit-playsinline": true, preload: "auto" });
+  video.autoplay = true;
+  const titleEl = h("div", { class: "p-title" });
+  const subEl = h("div", { class: "p-sub" });
+  const epgBar = h("div", { class: "p-epgbar" }, h("i"));
+  const spinner = h("div", { class: "p-spinner" }, h("div", { class: "spin" }));
+  const errBox = h("div", { class: "p-error hidden" });
+  const seek = h("input", { type: "range", min: "0", max: "1000", value: "0", class: "p-seek" });
+  const timeEl = h("span", { class: "p-time" }, "0:00");
+  const durEl = h("span", { class: "p-time" }, "0:00");
+  const playBtn = h("button", { class: "p-big", onClick: () => togglePlay() }, icon("pause", 34));
+  const toast2 = h("div", { class: "p-flash hidden" });
+
+  const btn = (name, fn, size = 24, cls = "") => h("button", { class: "p-btn " + cls, onClick: (e) => { e.stopPropagation(); fn(); } }, icon(name, size));
+
+  const prevBtn = isLive ? btn("prev", () => zap(-1), 28) : btn("rew", () => skip(-10), 30);
+  const nextBtn = isLive ? btn("next", () => zap(1), 28) : btn("fwd", () => skip(10), 30);
+  const recBtn = isLive ? btn("rec", () => toggleRecord(), 22, "rec") : null;
+  const chip = (label, fn, ic) => h("button", { class: "p-chip", onClick: (e) => { e.stopPropagation(); fn(); } }, ic ? icon(ic, 16) : null, label);
+  const epChips = eps
+    ? [chip("Épisode précédent", () => playEpisode(state.epIndex - 1), "prev"), chip("Épisode suivant", () => playEpisode(state.epIndex + 1), "next"), chip("Épisodes", () => openEpisodes(), "list")]
+    : [];
+  const numBox = h("div", { class: "p-num hidden" });
+  const nextCard = h("div", { class: "p-next hidden" });
+
+  const root = h(
+    "div",
+    { class: "player ui" },
+    video,
+    h("div", { class: "p-zone left" }),
+    h("div", { class: "p-zone right" }),
+    spinner,
+    errBox,
+    toast2,
+    numBox,
+    nextCard,
+    h(
+      "div",
+      { class: "p-top" },
+      btn("back", () => close(), 26),
+      h("div", { class: "p-titles" }, titleEl, subEl, isLive ? epgBar : null),
+      recBtn,
+      btn("more", () => openMenu(), 24)
+    ),
+    h("div", { class: "p-center" }, prevBtn, playBtn, nextBtn),
+    h(
+      "div",
+      { class: "p-bottom" },
+      isLive
+        ? h("div", { class: "p-livebadge" }, h("i"), "EN DIRECT")
+        : h("div", { class: "p-seekrow" }, timeEl, seek, durEl),
+      h("div", { class: "p-actions" }, epChips, btn("full", () => toggleFullscreen(), 22))
+    )
+  );
+  document.body.append(root);
+  titleEl.textContent = o.title || "";
+  subEl.textContent = o.catchup ? `Replay · ${fmtClock(o.catchup.start)}–${fmtClock(o.catchup.end)}` : o.subtitle || "";
+
+  // ---------------------------------------------------------------- UI helpers
+  const showUi = () => {
+    const wasHidden = !root.classList.contains("ui");
+    root.classList.add("ui");
+    // à la télécommande : le focus va sur le bouton lecture dès que l'interface apparaît
+    if (wasHidden && document.body.classList.contains("kbd")) setTimeout(() => playBtn.focus({ preventScroll: true }), 30);
+    clearTimeout(state.uiTimer);
+    state.uiTimer = setTimeout(() => {
+      if (!video.paused && !document.querySelector(".sheet-back")) {
+        root.classList.remove("ui");
+        if (root.contains(document.activeElement)) document.activeElement.blur();
+      }
+    }, 4200);
+  };
+  const flash = (txt) => {
+    toast2.textContent = txt;
+    toast2.classList.remove("hidden");
+    clearTimeout(flash.t);
+    flash.t = setTimeout(() => toast2.classList.add("hidden"), 900);
+  };
+  const togglePlay = () => {
+    if (video.paused) video.play().catch(() => {});
+    else video.pause();
+    showUi();
+  };
+  const skip = (d) => {
+    if (!isFinite(video.duration)) return;
+    video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + d));
+    flash((d > 0 ? "+" : "") + d + " s");
+    showUi();
+  };
+  const toggleFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+        screen.orientation?.unlock?.();
+      } else {
+        await root.requestFullscreen();
+        await screen.orientation?.lock?.("landscape").catch(() => {});
+      }
+    } catch {
+      toast("Plein écran indisponible");
+    }
+  };
+
+  // tap simple = afficher/masquer ; double tap sur les côtés = ±10 s
+  let lastTap = 0;
+  root.addEventListener("click", (e) => {
+    if (e.target.closest("button, input, .p-top, .p-bottom, .p-center")) return;
+    const now = Date.now();
+    const side = e.target.closest(".p-zone");
+    if (now - lastTap < 320 && side && !isLive) {
+      skip(side.classList.contains("left") ? -10 : 10);
+      lastTap = 0;
+      return;
+    }
+    lastTap = now;
+    if (root.classList.contains("ui") && !video.paused) root.classList.remove("ui");
+    else showUi();
+  });
+  root.addEventListener("mousemove", showUi);
+
+  const onKey = (e) => {
+    if (state.dead || document.querySelector(".sheet-back")) return;
+    const k = e.key;
+    const hidden = !root.classList.contains("ui");
+    const handled = () => e.preventDefault();
+    // numéro de chaîne tapé au clavier / à la télécommande
+    if (isLive && /^[0-9]$/.test(k)) { handled(); return typeNum(k); }
+    if (isLive && k === "Enter" && state.num) { handled(); return commitNum(); }
+    // touches média (télécommandes, claviers)
+    if (k === "MediaPlayPause") { handled(); return togglePlay(); }
+    if (k === "MediaPlay") { handled(); return video.play().catch(() => {}); }
+    if (k === "MediaPause") { handled(); return video.pause(); }
+    if (k === "MediaTrackNext") { handled(); return isLive ? zap(1) : skip(30); }
+    if (k === "MediaTrackPrevious") { handled(); return isLive ? zap(-1) : skip(-30); }
+    if (k === "MediaFastForward") { handled(); return skip(30); }
+    if (k === "MediaRewind") { handled(); return skip(-30); }
+    if (k === "f") return toggleFullscreen();
+    if (k === "Escape" && !document.fullscreenElement) return close();
+    if (!hidden) { showUi(); if (k === " " && e.target === document.body) { handled(); togglePlay(); } return; }
+    // interface masquée : les flèches pilotent directement la lecture
+    if (k === "Enter" || k === " " || k === "k") { handled(); togglePlay(); showUi(); }
+    else if (k === "ArrowLeft") { handled(); isLive ? showUi() : skip(-10); }
+    else if (k === "ArrowRight") { handled(); isLive ? showUi() : skip(10); }
+    else if (k === "ArrowDown") { handled(); isLive ? zap(1) : showUi(); }
+    else if (k === "ArrowUp") { handled(); isLive ? zap(-1) : showUi(); }
+  };
+  document.addEventListener("keydown", onKey);
+
+  // seek
+  seek.addEventListener("input", () => {
+    state.seeking = true;
+    if (isFinite(video.duration)) timeEl.textContent = fmtTime((seek.value / 1000) * video.duration);
+    showUi();
+  });
+  seek.addEventListener("change", () => {
+    if (isFinite(video.duration)) video.currentTime = (seek.value / 1000) * video.duration;
+    state.seeking = false;
+  });
+
+  // état vidéo
+  video.addEventListener("play", () => playBtn.replaceChildren(icon("pause", 34)));
+  video.addEventListener("pause", () => { playBtn.replaceChildren(icon("play", 34)); root.classList.add("ui"); });
+  video.addEventListener("waiting", () => { spinner.classList.add("on"); clearTimeout(state.okTimer); });
+  video.addEventListener("playing", () => {
+    spinner.classList.remove("on");
+    errBox.classList.add("hidden");
+    showUi();
+    // une lecture stable pendant 15 s remet le compteur de reconnexions à zéro
+    clearTimeout(state.okTimer);
+    state.okTimer = setTimeout(() => (state.retry = 0), 15000);
+  });
+  video.addEventListener("canplay", () => spinner.classList.remove("on"));
+  video.addEventListener("timeupdate", () => {
+    if (isLive || state.seeking) return;
+    timeEl.textContent = fmtTime(video.currentTime);
+    if (isFinite(video.duration) && video.duration > 0) seek.value = String((video.currentTime / video.duration) * 1000);
+  });
+  video.addEventListener("durationchange", () => {
+    if (!isLive && isFinite(video.duration)) durEl.textContent = fmtTime(video.duration);
+  });
+  video.addEventListener("loadedmetadata", () => {
+    const s = state.o.startAt;
+    if (!isLive && s > 5 && isFinite(video.duration) && s < video.duration - 15) video.currentTime = s;
+    state.o.startAt = 0;
+  });
+  video.addEventListener("ended", () => {
+    if (isLive) return;
+    saveProgress(true);
+    if (eps && cfg.auto_next && state.epIndex + 1 < eps.length) return showNextUp();
+    close();
+  });
+  video.addEventListener("error", () => {
+    // Pour les flux gérés par hls.js/mpegts.js, les erreurs fatales passent par leurs propres handlers.
+    if (!state.hls && !state.mp && video.getAttribute("src")) {
+      // format non pris en charge = définitif : inutile de réessayer
+      if (video.error?.code === 4 || !reconnect()) fail(mediaErrorText(video.error));
+    }
+  });
+
+  /** Reconnexion automatique (jusqu'à 5 essais espacés) quand le flux coupe. */
+  function reconnect() {
+    if (state.dead || !cfg.auto_reconnect || state.o.localId || state.retry >= 5) return false;
+    state.retry++;
+    const wait = Math.min(8000, 1200 * state.retry);
+    spinner.classList.add("on");
+    flash(`Reconnexion… (${state.retry}/5)`);
+    if (!isLive && isFinite(video.currentTime) && video.currentTime > 3) state.o.startAt = video.currentTime;
+    clearTimeout(state.retryTimer);
+    state.retryTimer = setTimeout(() => { if (!state.dead) start(); }, wait);
+    return true;
+  }
+  // flux figé (ni image ni erreur) : on relance
+  state.wd = setInterval(() => {
+    if (state.dead || state.o.localId) return;
+    if (video.paused || state.seeking) { state.lastChange = Date.now(); return; }
+    if (video.currentTime !== state.lastT) { state.lastT = video.currentTime; state.lastChange = Date.now(); return; }
+    if (Date.now() - state.lastChange > 20000) {
+      state.lastChange = Date.now();
+      reconnect();
+    }
+  }, 5000);
+
+  // ---------------------------------------------------------------- source
+  function destroyEngine() {
+    if (state.hls) { try { state.hls.destroy(); } catch {} state.hls = null; }
+    if (state.mp) { try { state.mp.destroy(); } catch {} state.mp = null; }
+    video.removeAttribute("src");
+    video.load();
+  }
+
+  function fail(msg) {
+    spinner.classList.remove("on");
+    errBox.classList.remove("hidden");
+    root.classList.add("ui");
+    errBox.replaceChildren(
+      h("div", { class: "p-error-title" }, "Lecture impossible"),
+      h("div", { class: "p-error-msg" }, msg),
+      h("div", { class: "row" },
+        h("button", { class: "btn", onClick: () => { state.triedAlt = false; state.fmtOverride = null; start(); } }, "Réessayer"),
+        state.info?.direct
+          ? h("button", { class: "btn ghost", onClick: () => { navigator.clipboard?.writeText(state.info.direct).then(() => toast("Lien copié")).catch(() => toast("Copie impossible")); } }, "Copier le lien")
+          : null
+      )
+    );
+  }
+
+  function mediaErrorText(e) {
+    if (!e) return "Erreur inconnue";
+    return ({ 1: "Lecture annulée", 2: "Erreur réseau", 3: "Flux illisible (codec non pris en charge ?)", 4: "Format non pris en charge par ce lecteur" })[e.code] || e.message || "Erreur de lecture";
+  }
+
+  // Bascule HLS <-> TS une fois pour les flux live en cas d'échec.
+  function fallbackOrFail(msg) {
+    if (isLive && !state.triedAlt && state.o.kind === "live" && !state.o.localId) {
+      state.triedAlt = true;
+      state.fmtOverride = state.info?.format === "hls" ? "ts" : "m3u8";
+      flash("Nouvelle tentative (" + (state.fmtOverride === "ts" ? "TS" : "HLS") + ")");
+      start();
+    } else fail(msg);
+  }
+
+  async function start() {
+    spinner.classList.add("on");
+    errBox.classList.add("hidden");
+    destroyEngine();
+    let info;
+    try {
+      if (state.o.localId) {
+        const url = await api.downloadPlayUrl(state.o.localId);
+        info = { url, direct: "", format: (state.o.localExt || "").toLowerCase() === "ts" ? "tsfile" : "file" };
+      } else if (state.o.catchup) {
+        info = await api.resolveCatchup(state.o.id, state.o.catchup.start, state.o.catchup.end);
+      } else {
+        info = await api.resolveStream({ kind: state.o.kind, id: state.o.id, ext: state.o.ext || null, format: state.fmtOverride });
+      }
+    } catch (e) {
+      return fail(errMsg(e));
+    }
+    state.info = info;
+    state.lastChange = Date.now();
+    state.lastT = -1;
+    if (isLive && !state.o.localId && state.recentFor !== state.o.id) {
+      state.recentFor = state.o.id;
+      api.touchRecent(state.o.id).catch(() => {});
+    }
+    attach(info);
+  }
+
+  function attach(info) {
+    if (info.format === "hls") {
+      if (Hls.isSupported()) {
+        const hls = new Hls({
+          enableWorker: true,
+          maxBufferLength: 24,
+          maxMaxBufferLength: 48,
+          backBufferLength: 20,
+          liveSyncDurationCount: 3,
+          liveMaxLatencyDurationCount: 10,
+          manifestLoadingMaxRetry: 2,
+          levelLoadingMaxRetry: 3,
+          fragLoadingMaxRetry: 4,
+          startFragPrefetch: true,
+        });
+        state.hls = hls;
+        hls.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(() => {}));
+        hls.on(Hls.Events.ERROR, (_e, d) => {
+          if (!d.fatal) return;
+          if (d.type === Hls.ErrorTypes.NETWORK_ERROR && (state.retries = (state.retries || 0) + 1) < 3) hls.startLoad();
+          else if (d.type === Hls.ErrorTypes.MEDIA_ERROR && (state.mediaRetries = (state.mediaRetries || 0) + 1) < 3) hls.recoverMediaError();
+          else if (!reconnect()) fallbackOrFail("Flux HLS inaccessible (" + (d.details || d.type) + ")");
+        });
+        hls.loadSource(info.url);
+        hls.attachMedia(video);
+      } else {
+        video.src = info.url;
+        video.play().catch(() => {});
+      }
+    } else if (info.format === "ts" || info.format === "tsfile") {
+      if (!mpegts.getFeatureList().mseLivePlayback) return fail("Ce système ne sait pas lire les flux TS");
+      const live = info.format === "ts";
+      const mp = mpegts.createPlayer(
+        { type: "mpegts", isLive: live, url: info.url },
+        { enableWorker: true, enableStashBuffer: !live, liveBufferLatencyChasing: live, liveBufferLatencyMaxLatency: 6, liveBufferLatencyMinRemain: 0.8, lazyLoad: !live }
+      );
+      state.mp = mp;
+      mp.on(mpegts.Events.ERROR, (type, detail) => { if (!reconnect()) fallbackOrFail("Flux TS inaccessible (" + (detail || type) + ")"); });
+      mp.attachMediaElement(video);
+      mp.load();
+      mp.play()?.catch?.(() => {});
+    } else {
+      video.src = info.url;
+      video.play().catch(() => {});
+    }
+    showUi();
+  }
+
+  // ---------------------------------------------------------------- zapping & EPG
+  async function zap(dir) {
+    const c = state.o.ctx;
+    if (!c) return;
+    const idx = c.index + dir;
+    if (idx < 0 || idx >= c.total) return;
+    try {
+      const page = await api.getItems({ kind: c.kind, cat: c.cat, query: c.query, sort: c.sort, offset: idx, limit: 1 });
+      const it = page.items[0];
+      if (!it) return;
+      c.index = idx;
+      switchLive(it, c);
+    } catch (e) {
+      toast(errMsg(e));
+    }
+  }
+
+  function switchLive(it, ctx) {
+    state.o = { ...state.o, id: it.id, title: it.name, logo: it.logo, ext: it.ext, ctx };
+    state.triedAlt = false;
+    state.fmtOverride = null;
+    state.retry = 0;
+    titleEl.textContent = it.name;
+    subEl.textContent = "";
+    epgBar.firstChild.style.width = "0%";
+    flash(it.name);
+    start();
+    loadEpg();
+  }
+
+  function typeNum(d) {
+    if (state.num.length >= 5) return;
+    state.num += d;
+    numBox.textContent = state.num;
+    numBox.classList.remove("hidden");
+    clearTimeout(state.numTimer);
+    state.numTimer = setTimeout(commitNum, 1600);
+  }
+  async function commitNum() {
+    clearTimeout(state.numTimer);
+    const n = parseInt(state.num, 10);
+    state.num = "";
+    numBox.classList.add("hidden");
+    if (!n && n !== 0) return;
+    try {
+      const r = await api.locateLive(n);
+      if (!r) return flash("Chaîne " + n + " introuvable");
+      const total = (await api.getItems({ kind: "live", cat: "all", limit: 1 })).total;
+      switchLive(r.item, { kind: "live", cat: "all", query: "", sort: null, index: r.index, total });
+    } catch (e) {
+      toast(errMsg(e));
+    }
+  }
+
+  // ---------------------------------------------------------------- épisodes
+  async function playEpisode(i) {
+    if (!eps || i < 0 || i >= eps.length || state.dead) return;
+    clearInterval(state.nextTimer);
+    nextCard.classList.add("hidden");
+    saveProgress();
+    const e = eps[i];
+    state.epIndex = i;
+    let startAt = 0;
+    try { startAt = await api.getProgress("episode", e.id); } catch {}
+    state.o = { ...state.o, id: e.id, title: e.label, logo: e.logo, ext: e.ext, startAt };
+    state.triedAlt = false;
+    state.retry = 0;
+    titleEl.textContent = e.label;
+    seek.value = "0";
+    timeEl.textContent = "0:00";
+    flash(e.label);
+    start();
+  }
+
+  function openEpisodes() {
+    const body = h("div", { class: "catlist" }, eps.map((e, i) =>
+      h("button", { class: "cat-row" + (i === state.epIndex ? " on" : ""), onClick: () => { layer2.close(); playEpisode(i); } }, h("span", null, e.label))));
+    const layer2 = sheet({ title: "Épisodes", content: body });
+    setTimeout(() => body.querySelector(".cat-row.on")?.scrollIntoView({ block: "center" }), 100);
+  }
+
+  /** Carte « épisode suivant dans N s » à la fin d'un épisode. */
+  function showNextUp() {
+    const e = eps[state.epIndex + 1];
+    let n = 8;
+    const label = h("div", { class: "pn-title" });
+    const draw = () => (label.textContent = `Épisode suivant dans ${n} s`);
+    draw();
+    nextCard.replaceChildren(
+      h("div", { class: "pn-tag" }, "À suivre"),
+      label,
+      h("div", { class: "pn-ep" }, e.label),
+      h("div", { class: "row" },
+        h("button", { class: "btn", onClick: () => playEpisode(state.epIndex + 1) }, "Lire maintenant"),
+        h("button", { class: "btn ghost", onClick: () => { clearInterval(state.nextTimer); nextCard.classList.add("hidden"); root.classList.add("ui"); } }, "Annuler")));
+    nextCard.classList.remove("hidden");
+    root.classList.add("ui");
+    if (document.body.classList.contains("kbd")) setTimeout(() => nextCard.querySelector(".btn")?.focus(), 50);
+    clearInterval(state.nextTimer);
+    state.nextTimer = setInterval(() => {
+      n--;
+      if (n <= 0) { clearInterval(state.nextTimer); playEpisode(state.epIndex + 1); } else draw();
+    }, 1000);
+  }
+
+  async function loadEpg() {
+    clearTimeout(state.epgTimer);
+    if (!isLive || state.o.localId) return;
+    const id = state.o.id;
+    try {
+      const list = await api.getEpg(id);
+      if (id !== state.o.id) return;
+      const now = Date.now() / 1000;
+      const cur = list.find((e) => e.start <= now && e.end > now);
+      const next = list.find((e) => e.start >= (cur ? cur.end : now));
+      if (cur) {
+        subEl.textContent = `${fmtClock(cur.start)}–${fmtClock(cur.end)}  ${cur.title}` + (next ? `   ›  ${next.title}` : "");
+        epgBar.firstChild.style.width = Math.min(100, ((now - cur.start) / (cur.end - cur.start)) * 100) + "%";
+      } else subEl.textContent = "";
+    } catch {
+      /* pas de guide : on ignore */
+    }
+    state.epgTimer = setTimeout(loadEpg, 60000);
+  }
+
+  // ---------------------------------------------------------------- progression
+  function saveProgress(done = false) {
+    if (isLive || state.o.catchup || state.o.localId || !isFinite(video.duration) || video.duration <= 0) return;
+    const pos = done ? video.duration : video.currentTime;
+    api.saveProgress({
+      kind: state.o.kind === "series" ? "series" : state.o.kind,
+      id: state.o.id,
+      title: state.o.title,
+      logo: state.o.logo,
+      ext: state.o.ext,
+      pos,
+      dur: video.duration,
+      seriesId: state.o.seriesId,
+    }).catch(() => {});
+  }
+  state.saveTimer = setInterval(() => !video.paused && saveProgress(), 10000);
+
+  // ---------------------------------------------------------------- enregistrement live
+  async function toggleRecord() {
+    if (state.recording) {
+      await api.pauseDownload(state.recording);
+      state.recording = null;
+      recBtn.classList.remove("on");
+      toast("Enregistrement terminé — voir Téléchargements");
+      return;
+    }
+    try {
+      const r = await api.startDownload({ kind: "live", id: state.o.id, title: state.o.title, logo: state.o.logo });
+      state.recording = r.id;
+      recBtn.classList.add("on");
+      toast("Enregistrement démarré");
+    } catch (e) {
+      toast(errMsg(e));
+    }
+  }
+
+  // ---------------------------------------------------------------- menu
+  function openMenu() {
+    const body = h("div", { class: "menu" });
+    const section = (title, options, current, onPick) => {
+      body.append(h("div", { class: "menu-sec" }, title));
+      const row = h("div", { class: "chips" });
+      options.forEach(([label, val]) => {
+        const c = h("button", { class: "chip" + (val === current ? " on" : ""), onClick: () => { onPick(val); layer.close(); } }, label);
+        row.append(c);
+      });
+      body.append(row);
+    };
+    if (!isLive) section("Vitesse", [["0.5×", 0.5], ["0.75×", 0.75], ["1×", 1], ["1.25×", 1.25], ["1.5×", 1.5], ["2×", 2]], video.playbackRate, (v) => { video.playbackRate = v; flash(v + "×"); });
+    section("Format de l'image", [["Ajusté", 0], ["Remplir", 1], ["Étirer", 2]], state.aspect, (v) => {
+      state.aspect = v;
+      video.style.objectFit = ["contain", "cover", "fill"][v];
+    });
+    if (state.hls && state.hls.audioTracks?.length > 1)
+      section("Piste audio", state.hls.audioTracks.map((t, i) => [t.name || t.lang || "Piste " + (i + 1), i]), state.hls.audioTrack, (v) => (state.hls.audioTrack = v));
+    if (state.hls && state.hls.subtitleTracks?.length)
+      section("Sous-titres", [["Aucun", -1], ...state.hls.subtitleTracks.map((t, i) => [t.name || t.lang || "Sous-titres " + (i + 1), i])], state.hls.subtitleTrack, (v) => (state.hls.subtitleTrack = v));
+    if (!isLive) {
+      body.append(h("div", { class: "menu-sec" }, "Sous-titres (fichier .srt / .vtt)"));
+      const fileIn = h("input", { type: "file", accept: ".srt,.vtt,text/vtt,application/x-subrip", class: "hidden", onChange: async () => {
+        const f = fileIn.files?.[0];
+        if (!f) return;
+        try { await loadSubs(f); layer.close(); } catch (e) { toast(errMsg(e)); }
+      } });
+      const row = h("div", { class: "chips" },
+        h("button", { class: "chip", onClick: () => fileIn.click() }, "Charger un fichier…"),
+        state.subCues.length ? h("button", { class: "chip", onClick: () => { shiftSubs(-0.5); } }, "Décaler −0,5 s") : null,
+        state.subCues.length ? h("button", { class: "chip", onClick: () => { shiftSubs(0.5); } }, "Décaler +0,5 s") : null,
+        state.subCues.length ? h("button", { class: "chip", onClick: () => { clearSubs(); layer.close(); } }, "Retirer") : null,
+        fileIn);
+      body.append(row);
+      if (state.subCues.length) body.append(h("div", { class: "muted small" }, "Décalage actuel : " + (state.subDelay >= 0 ? "+" : "") + state.subDelay.toFixed(1) + " s"));
+    }
+    if (isLive && !state.o.localId)
+      section("Format du flux", [["HLS (m3u8)", "m3u8"], ["MPEG-TS", "ts"]], state.fmtOverride || (state.info?.format === "ts" ? "ts" : "m3u8"), (v) => { state.fmtOverride = v; state.triedAlt = true; start(); });
+    section("Minuteur de veille", [["Désactivé", 0], ["15 min", 15], ["30 min", 30], ["60 min", 60], ["90 min", 90]], state.sleepMin || 0, (m) => {
+      clearTimeout(state.sleepTimer);
+      state.sleepMin = m;
+      if (m) {
+        state.sleepTimer = setTimeout(() => { video.pause(); toast("Minuteur de veille : lecture arrêtée"); close(); }, m * 60000);
+        toast(`Arrêt dans ${m} min`);
+      }
+    });
+    const layer = sheet({ title: "Options de lecture", content: body });
+  }
+
+  // ---------------------------------------------------------------- sous-titres externes
+  function parseSubs(text) {
+    const cues = [];
+    const re = /(?:(\d+):)?(\d+):(\d+)[.,](\d+)\s*-->\s*(?:(\d+):)?(\d+):(\d+)[.,](\d+)/;
+    const t = (h1, m, sec, ms) => (+(h1 || 0)) * 3600 + +m * 60 + +sec + +String(ms).padEnd(3, "0").slice(0, 3) / 1000;
+    for (const block of text.replace(/\r/g, "").split(/\n\n+/)) {
+      const lines = block.split("\n");
+      const i = lines.findIndex((l) => re.test(l));
+      if (i < 0) continue;
+      const m = lines[i].match(re);
+      const body = lines.slice(i + 1).join("\n").replace(/<(?!\/?(b|i|u)\b)[^>]+>/gi, "").trim();
+      if (body) cues.push({ start: t(m[1], m[2], m[3], m[4]), end: t(m[5], m[6], m[7], m[8]), text: body });
+    }
+    return cues;
+  }
+  function drawSubs() {
+    if (!state.subTrack) {
+      state.subTrack = video.addTextTrack("subtitles", "Sous-titres", "fr");
+    }
+    const tr = state.subTrack;
+    for (const c of [...(tr.cues || [])]) tr.removeCue(c);
+    for (const c of state.subCues) {
+      const a = Math.max(0, c.start + state.subDelay);
+      const b = Math.max(a + 0.05, c.end + state.subDelay);
+      try { tr.addCue(new VTTCue(a, b, c.text)); } catch {}
+    }
+    tr.mode = state.subCues.length ? "showing" : "disabled";
+  }
+  async function loadSubs(file) {
+    const buf = await file.arrayBuffer();
+    let text = new TextDecoder("utf-8").decode(buf);
+    if (text.includes("\uFFFD")) text = new TextDecoder("windows-1252").decode(buf);
+    const cues = parseSubs(text);
+    if (!cues.length) throw new Error("Aucun sous-titre lisible dans ce fichier");
+    state.subCues = cues;
+    state.subDelay = 0;
+    drawSubs();
+    toast(`${cues.length} sous-titres chargés`, 1800);
+  }
+  function shiftSubs(d) {
+    state.subDelay = Math.round((state.subDelay + d) * 10) / 10;
+    drawSubs();
+    flash("Sous-titres " + (state.subDelay >= 0 ? "+" : "") + state.subDelay.toFixed(1) + " s");
+  }
+  function clearSubs() {
+    state.subCues = [];
+    drawSubs();
+  }
+
+  // ---------------------------------------------------------------- cycle de vie
+  async function wakeLock() {
+    try { state.wake = await navigator.wakeLock?.request("screen"); } catch {}
+  }
+  const onVis = () => document.visibilityState === "visible" && wakeLock();
+  document.addEventListener("visibilitychange", onVis);
+  wakeLock();
+
+  const layer = openLayer(() => teardown());
+  function close() { layer.close(); }
+  function teardown() {
+    if (state.dead) return;
+    state.dead = true;
+    saveProgress();
+    clearInterval(state.saveTimer);
+    clearInterval(state.wd);
+    clearInterval(state.nextTimer);
+    clearTimeout(state.retryTimer);
+    clearTimeout(state.okTimer);
+    clearTimeout(state.numTimer);
+    clearTimeout(state.epgTimer);
+    clearTimeout(state.uiTimer);
+    clearTimeout(state.sleepTimer);
+    document.removeEventListener("keydown", onKey);
+    document.removeEventListener("visibilitychange", onVis);
+    if (state.recording) api.pauseDownload(state.recording).catch(() => {});
+    try { state.wake?.release(); } catch {}
+    destroyEngine();
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    screen.orientation?.unlock?.();
+    root.remove();
+    if (current === handle) current = null;
+  }
+  const handle = { destroy: () => layer.close() };
+  current = handle;
+
+  try { cfg = { ...cfg, ...(await api.getSettings()) }; } catch {}
+
+  // reprise de lecture
+  if (!isLive && !o.catchup && !o.localId && o.startAt == null) {
+    try { state.o.startAt = await api.getProgress(o.kind === "series" ? "series" : o.kind, o.id); } catch {}
+  }
+  start();
+  loadEpg();
+}
