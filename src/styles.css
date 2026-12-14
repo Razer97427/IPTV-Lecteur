@@ -463,3 +463,15 @@ body.kbd .g-prog:focus, body.kbd .g-chan:focus { outline: 3px solid #fff; outlin
 
 .brand-logo { width: 60px; height: 60px; border-radius: 18px; flex: none; box-shadow: 0 10px 30px #6a5cff40; }
 .side-brand .brand-logo { width: 40px; height: 40px; border-radius: 12px; }
+
+/* v3 : expiration + configuration à distance */
+.kv b.ok { color: #4ade80; } .kv b.warn { color: #fbbf24; } .kv b.bad { color: var(--danger); }
+.prov { display: flex; flex-direction: column; gap: 10px; }
+.prov-steps { margin: 0; padding-left: 20px; color: var(--muted, #98a0bd); font-size: 14px; display: grid; gap: 4px; }
+.qr { background: #fff; border-radius: 16px; padding: 10px; width: min(260px, 70vw); margin: 4px auto; }
+.qr svg { width: 100%; height: auto; display: block; }
+.prov-url { text-align: center; font-weight: 700; word-break: break-all; font-size: 15px; user-select: all; }
+.prov .link { align-self: center; }
+.prov-left { text-align: center; }
+.hint.ok { background: #4ade8018; border-color: #4ade8055; color: #86efac; }
+.hint.err { background: #ff5d6c18; border-color: #ff5d6c55; color: #ff9aa8; }

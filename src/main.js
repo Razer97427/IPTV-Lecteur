@@ -1,6 +1,6 @@
 import "./styles.css";
 import { api, inTauri, on } from "./api.js";
-import { h, icon, toast, errMsg } from "./util.js";
+import { h, icon, toast, errMsg, expiryInfo } from "./util.js";
 import { initFocus, focusEl } from "./focus.js";
 import { renderLogin } from "./screens/login.js";
 import { createBrowse } from "./screens/browse.js";
@@ -85,6 +85,9 @@ async function connectProfile(p, refresh = false) {
     ov.remove();
     if (info.offline) toast("Serveur injoignable : catalogue en cache", 4500);
     else if (refresh) toast("Catalogue actualisé", 1800);
+    // abonnement bientôt expiré (ou déjà expiré) : on prévient
+    const ex = info.account ? expiryInfo(info.account.exp_date) : null;
+    if (ex && ex.days !== null && ex.days <= 7) setTimeout(() => toast("Abonnement : " + ex.text, 5000), info.offline || refresh ? 2500 : 600);
     const cfg = await api.getSettings().catch(() => ({}));
     showShell(refresh ? "settings" : cfg.start_tab || "home");
   } catch (e) {

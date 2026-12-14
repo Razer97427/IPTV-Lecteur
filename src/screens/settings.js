@@ -1,5 +1,6 @@
 import { api, on } from "../api.js";
-import { h, fmtDate, toast, errMsg } from "../util.js";
+import { h, expiryInfo, toast, errMsg } from "../util.js";
+import { openProvision } from "./provision.js";
 import { sheet } from "../nav.js";
 import { askPin, askText, ensureUnlocked } from "../dialogs.js";
 
@@ -139,20 +140,23 @@ export function createSettings(app) {
     };
 
     const p = app.profile || {};
+    const exp = expiryInfo(account?.exp_date);
     el.replaceChildren(
       h("h2", { class: "sec" }, "Compte"),
       h("div", { class: "card" },
         h("div", { class: "kv" }, h("span", null, "Profil"), h("b", null, p.name || "—")),
         account ? [
           h("div", { class: "kv" }, h("span", null, "Statut"), h("b", null, account.status || "—")),
-          h("div", { class: "kv" }, h("span", null, "Expiration"), h("b", null, account.exp_date ? fmtDate(account.exp_date) : "Illimité")),
+          h("div", { class: "kv" }, h("span", null, "Expiration"), h("b", { class: "exp " + exp.cls }, exp.text)),
           h("div", { class: "kv" }, h("span", null, "Connexions"), h("b", null, `${account.active_connections || 0} / ${account.max_connections || "?"}`)),
         ] : null,
+        !account && p.kind === "m3u" ? h("div", { class: "kv" }, h("span", null, "Expiration"), h("b", { class: "muted" }, "Non communiquée (playlist M3U)")) : null,
         app.counts ? h("div", { class: "kv" }, h("span", null, "Catalogue"), h("b", null, `${app.counts.live} chaînes · ${app.counts.vod} films · ${app.counts.series} séries`)) : null,
         h("div", { class: "kv" }, h("span", null, "Dernière mise à jour"), h("b", null, fmtWhen(app.fetchedAt)))),
       h("div", { class: "row wrap" },
         btn("Actualiser le catalogue", () => app.reload(true), ""),
         btn("Changer de profil", () => app.logout())),
+      h("div", { class: "row wrap" }, btn("Ajouter un profil depuis un autre appareil", () => openProvision(), "")),
 
       h("h2", { class: "sec" }, "Catalogue & démarrage"),
       h("div", { class: "card" },

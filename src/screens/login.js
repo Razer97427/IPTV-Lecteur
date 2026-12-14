@@ -1,6 +1,7 @@
 import logoUrl from "../logo.png";
 import { api } from "../api.js";
 import { h, icon, toast, errMsg, debounce } from "../util.js";
+import { openProvision } from "./provision.js";
 
 const hostOf = (p) => {
   if (p.kind === "m3u") return "Playlist M3U";
@@ -48,6 +49,10 @@ export async function renderLogin(root, ctx) {
       screen.append(h("div", { class: "empty" }, h("p", null, "Aucun profil pour l'instant."), h("p", { class: "muted" }, "Ajoute ton abonnement IPTV pour commencer.")));
     }
     screen.append(h("button", { class: "btn big", onClick: () => form(null) }, "+ Ajouter un profil"));
+    screen.append(h("button", { class: "btn ghost big", onClick: () => openProvision(async () => {
+      profiles.splice(0, profiles.length, ...(await api.listProfiles()));
+      list();
+    }) }, "Configurer depuis un autre appareil"));
   }
 
   function form(existing) {

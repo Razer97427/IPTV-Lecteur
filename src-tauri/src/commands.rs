@@ -36,6 +36,8 @@ pub struct AppState {
     pub unlocked_until: AtomicI64,
     pub epg: Mutex<Option<Arc<epg::EpgStore>>>,
     pub epg_busy: AtomicBool,
+    /// Serveur de configuration à distance (écran « Configurer depuis un autre appareil »), s'il est ouvert.
+    pub provision: Mutex<Option<crate::provision::Running>>,
 }
 
 const UA_FALLBACKS: &[&str] = &[
@@ -106,6 +108,36 @@ pub fn delete_profile(st: St, id: String) -> Result<(), String> {
         *a = None;
     }
     Ok(())
+}
+
+#[derive(Serialize)]
+pub struct ProvisionInfo {
+    url: String,
+    /// QR code (SVG) de l'adresse
+    qr: String,
+    /// autres adresses possibles si l'appareil a plusieurs cartes réseau
+    others: Vec<String>,
+    expires_in: u64,
+}
+
+/// Ouvre la page de configuration à distance sur le réseau local (jusqu'à `provision_stop` ou 10 minutes).
+#[tauri::command]
+pub async fn provision_start(app: AppHandle, st: St<'_>) -> Result<ProvisionInfo, String> {
+    let ips = crate::provision::lan_ips();
+    if ips.is_empty() {
+        return Err("Aucun réseau local détecté : connecte cet appareil au Wi-Fi ou au réseau filaire.".into());
+    }
+    *st.provision.lock().unwrap() = None; // arrête une session précédente
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let (port, stop) = crate::provision::serve(app, token.clone()).await?;
+    *st.provision.lock().unwrap() = Some(crate::provision::Running { token: token.clone(), _stop: stop });
+    let urls: Vec<String> = ips.iter().map(|ip| format!("http://{ip}:{port}/{token}")).collect();
+    Ok(ProvisionInfo { qr: crate::provision::qr_svg(&urls[0])?, url: urls[0].clone(), others: urls[1..].to_vec(), expires_in: crate::provision::LIFETIME_SECS })
+}
+
+#[tauri::command]
+pub fn provision_stop(st: St) {
+    *st.provision.lock().unwrap() = None;
 }
 
 /// Analyse une URL M3U "get.php?username=..&password=.." et en déduit un profil Xtream.

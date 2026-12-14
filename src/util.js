@@ -107,6 +107,17 @@ export function fmtDate(ts) {
   return new Date(n * 1000).toLocaleDateString("fr-FR", { day: "2-digit", month: "long", year: "numeric" });
 }
 
+/** Expiration d'un abonnement : `exp` = timestamp Unix en secondes (vide ou 0 = illimité). days = jours restants (négatif si expiré). */
+export function expiryInfo(exp) {
+  const n = Number(exp);
+  if (!exp || !n) return { text: "Illimité", cls: "", days: null };
+  const days = Math.ceil((n * 1000 - Date.now()) / 86400000);
+  const date = fmtDate(n);
+  if (days < 0) return { text: `Expiré le ${date}`, cls: "bad", days };
+  if (days === 0) return { text: `${date} · expire aujourd'hui`, cls: "bad", days };
+  return { text: `${date} · dans ${days} jour${days > 1 ? "s" : ""}`, cls: days <= 7 ? "warn" : "ok", days };
+}
+
 export function errMsg(e) {
   return typeof e === "string" ? e : e?.message || JSON.stringify(e);
 }

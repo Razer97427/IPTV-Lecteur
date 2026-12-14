@@ -3,6 +3,7 @@ mod downloads;
 mod epg;
 mod m3u;
 mod models;
+mod provision;
 mod proxy;
 mod store;
 mod keys;
@@ -60,6 +61,7 @@ pub fn run() {
                 unlocked_until: AtomicI64::new(0),
                 epg: Mutex::new(None),
                 epg_busy: AtomicBool::new(false),
+                provision: Mutex::new(None),
             });
 
             // rappels et enregistrements programmés : vérifiés toutes les 10 secondes tant que l'appli tourne
@@ -76,6 +78,8 @@ pub fn run() {
             commands::list_profiles,
             commands::save_profile,
             commands::delete_profile,
+            commands::provision_start,
+            commands::provision_stop,
             commands::parse_m3u_link,
             commands::connect,
             commands::get_account,
