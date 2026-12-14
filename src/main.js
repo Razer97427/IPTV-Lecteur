@@ -1,3 +1,4 @@
+import { autoCheck } from "./update.js";
 import "./styles.css";
 import { api, inTauri, on } from "./api.js";
 import { h, icon, toast, errMsg, expiryInfo } from "./util.js";
@@ -52,6 +53,7 @@ const app = {
 };
 
 let shell = null;
+let updateTimer = 0;
 
 function overlay(text) {
   const t = h("div", { class: "ov-text" }, text);
@@ -162,6 +164,7 @@ function showShell(startTab = "home") {
   side.append(h("div", { class: "nav-spacer" }), h("button", { class: "nav-item", onClick: () => app.logout() }, icon("user", 24), h("span", null, app.profile.name)));
 
   shell = { go };
+  if (!updateTimer) updateTimer = setTimeout(autoCheck, 6000); // recherche de mise à jour, discrète
   go(TABS.some((t) => t.id === startTab) ? startTab : "home");
   if (document.body.classList.contains("kbd")) setTimeout(() => { const n = side.querySelector(".nav-item.on"); n && n.offsetParent && focusEl(n); }, 120);
 }

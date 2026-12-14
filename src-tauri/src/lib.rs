@@ -8,6 +8,7 @@ mod proxy;
 mod store;
 mod keys;
 mod tmdb;
+mod update;
 mod xtream;
 
 use commands::AppState;
@@ -35,6 +36,7 @@ pub fn build_client(s: &Settings) -> reqwest::Client {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -75,6 +77,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::check_update,
             commands::list_profiles,
             commands::save_profile,
             commands::delete_profile,

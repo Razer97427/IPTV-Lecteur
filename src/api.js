@@ -32,6 +32,7 @@ export const api = {
   exportBackup: () => invoke("export_backup"),
   importBackup: (data) => invoke("import_backup", { data }),
   epgStatus: () => invoke("epg_status"),
+  checkUpdate: () => invoke("check_update"),
   loadEpg: (force = false) => invoke("load_epg", { force }),
   getGuide: (ids, from, to) => invoke("get_guide", { ids, from, to }),
   searchEpg: (query, limit = 80) => invoke("search_epg", { query, limit }),

@@ -1371,6 +1371,12 @@ fn xmltv_from(server: &str, user: &str, pass: &str) -> Result<String, String> {
     Ok(u.to_string())
 }
 
+/// Cherche une version plus récente sur GitHub (aucune donnée de l'utilisateur n'est envoyée).
+#[tauri::command]
+pub async fn check_update(app: AppHandle) -> Result<crate::update::UpdateInfo, String> {
+    crate::update::check(&app.package_info().version.to_string()).await
+}
+
 #[tauri::command]
 pub fn epg_status(st: St) -> epg::EpgStatus {
     let id = st.active.lock().unwrap().as_ref().map(|a| a.profile.id.clone()).unwrap_or_default();

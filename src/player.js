@@ -16,6 +16,7 @@ let current = null; // un seul lecteur à la fois
  *  localExt: extension du fichier local
  */
 export async function openPlayer(o) {
+  window.dispatchEvent(new Event("player-open")); // les aperçus vidéo libèrent leur connexion
   if (current) current.destroy();
   const isLive = o.kind === "live" && !o.catchup; // un replay (rattrapage) se comporte comme un film
   let cfg = { auto_next: true, auto_reconnect: true };
@@ -823,6 +824,7 @@ export async function openPlayer(o) {
     screen.orientation?.unlock?.();
     root.remove();
     if (current === handle) current = null;
+    window.dispatchEvent(new Event("player-close"));
   }
   const handle = { destroy: () => { closeEpg(); layer.close(); } };
   current = handle;

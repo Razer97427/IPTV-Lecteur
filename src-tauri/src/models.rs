@@ -53,6 +53,10 @@ pub struct Settings {
     pub xmltv_url: String,
     /// Ton guide (adresse XMLTV des réglages) prioritaire sur celui du fournisseur. Faux : le fournisseur d'abord, ton guide comble les trous.
     pub epg_home_first: bool,
+    /// Chercher une nouvelle version de l'app au lancement (une fois par jour).
+    pub check_updates: bool,
+    /// Aperçu vidéo (muet) de la chaîne sélectionnée dans le panneau de droite, sur grand écran / TV.
+    pub live_preview: bool,
 }
 
 impl Default for Settings {
@@ -75,6 +79,8 @@ impl Default for Settings {
             hide_locked: false,
             xmltv_url: String::new(),
             epg_home_first: false,
+            check_updates: true,
+            live_preview: true,
         }
     }
 }

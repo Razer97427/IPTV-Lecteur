@@ -4,6 +4,7 @@ import { VList } from "../vlist.js";
 import { sheet } from "../nav.js";
 import { openPlayer } from "../player.js";
 import { openDetail } from "./detail.js";
+import { createMini } from "../miniplayer.js";
 import { itemMenu } from "../itemmenu.js";
 import { onLongPress } from "../longpress.js";
 import { askText, ensureUnlocked, actionSheet } from "../dialogs.js";
@@ -113,19 +114,34 @@ export function createBrowse(kind, app) {
   }, 220));
 
   function makePreview() {
-    const box = h("div", { class: "preview" });
-    const idle = () => box.replaceChildren(h("div", { class: "pv-name" }, "Chaînes en direct"), h("div", { class: "pv-hint" }, "Sélectionne une chaîne pour voir le programme en cours."));
-    let timer, seq = 0;
+    const box = h("div", { class: "preview with-mini" });
+    const mini = createMini();
+    const info = h("div", { class: "pv-info" });
+    box.append(mini.el, info);
+    const idle = () => info.replaceChildren(h("div", { class: "pv-name" }, "Chaînes en direct"), h("div", { class: "pv-hint" }, "Sélectionne une chaîne : l'aperçu démarre, puis OK ou clic pour regarder en plein écran."));
+    let timer, vtimer, seq = 0;
     idle();
+    // l'aperçu vidéo suit la chaîne sélectionnée (sauf si désactivé dans les réglages)
+    const preview = async (item) => {
+      let on = true;
+      try { on = (await api.getSettings()).live_preview !== false; } catch {}
+      box.classList.toggle("with-mini", on);
+      if (on) mini.play(item); else mini.stop(true);
+    };
     return {
       el: box,
+      stop: () => mini.stop(),
+      destroy: () => { clearTimeout(timer); clearTimeout(vtimer); mini.destroy(); },
       show(item) {
         if (!item) return;
+        if (mini.item && mini.item.id === item.id) return; // déjà sélectionnée
         clearTimeout(timer);
+        clearTimeout(vtimer);
+        vtimer = setTimeout(() => preview(item), 900); // on laisse passer les défilements rapides
         timer = setTimeout(async () => {
           const my = ++seq;
           const now = h("div", { class: "pv-now" });
-          box.replaceChildren(logo(item.logo, item.name, "sq pv-logo"), h("div", { class: "pv-name" }, item.name), now, h("div", { class: "pv-hint" }, "OK ou clic pour regarder · OK maintenu pour les options"));
+          info.replaceChildren(logo(item.logo, item.name, "sq pv-logo"), h("div", { class: "pv-name" }, item.name), now, h("div", { class: "pv-hint" }, "OK ou clic : plein écran · OK maintenu : options"));
           try {
             const list = await api.getEpg(item.id);
             if (my !== seq) return;
@@ -242,7 +258,7 @@ export function createBrowse(kind, app) {
     el,
     kind,
     mount() { vl.reset(); },
-    destroy() { vl.destroy(); },
+    destroy() { vl.destroy(); preview?.destroy(); },
     refresh() { vl.reset(true); },
   };
 }

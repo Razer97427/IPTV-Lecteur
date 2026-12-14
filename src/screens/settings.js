@@ -3,6 +3,8 @@ import { h, expiryInfo, toast, errMsg } from "../util.js";
 import { openProvision } from "./provision.js";
 import { sheet } from "../nav.js";
 import { askPin, askText, ensureUnlocked } from "../dialogs.js";
+import { getVersion } from "@tauri-apps/api/app";
+import { lookup as lookupUpdate, download as downloadUpdate, notesEl } from "../update.js";
 
 const HOURS = [["Manuelle uniquement", 0], ["Toutes les heures", 1], ["Toutes les 6 heures", 6], ["Toutes les 12 heures", 12], ["Une fois par jour", 24], ["Tous les 3 jours", 72], ["Une fois par semaine", 168]];
 const TABS = [["Accueil", "home"], ["Chaînes", "live"], ["Films", "vod"], ["Séries", "series"], ["Hors-ligne", "downloads"]];
@@ -34,7 +36,7 @@ export function createSettings(app) {
     const select = (label, desc, key, opts, numeric = false) => {
       const sel = h("select", { onChange: () => { s[key] = numeric ? Number(sel.value) : sel.value; save(); } },
         opts.map(([l, v]) => h("option", { value: v, selected: String(s[key]) === String(v) }, l)));
-      return row(label, desc, sel);
+      return row(label, desc, sel, "sel");
     };
     const btnRow = (...b) => h("div", { class: "row wrap pad-t" }, ...b);
     const btn = (label, fn, cls = "ghost") => h("button", { class: "btn " + cls, onClick: fn }, label);
@@ -80,6 +82,25 @@ export function createSettings(app) {
       un();
       reloadEpg.disabled = false;
     });
+
+    // ---- mise à jour de l'application
+    const version = await getVersion().catch(() => "?");
+    const updInfo = h("div", { class: "set-desc" }, "Version installée : " + version);
+    const updBtns = h("div", { class: "row wrap" });
+    const searchUpdate = btn("Rechercher une mise à jour", async () => {
+      searchUpdate.disabled = true;
+      updInfo.textContent = "Recherche…";
+      updBtns.replaceChildren(searchUpdate);
+      try {
+        const u = await lookupUpdate();
+        if (u.available) {
+          updInfo.textContent = `Version ${u.latest} disponible (tu as la ${u.current}).`;
+          updBtns.replaceChildren(btn("Télécharger", () => downloadUpdate(u), ""), btn("Nouveautés", () => sheet({ title: `Version ${u.latest}`, content: notesEl(u) })), searchUpdate);
+        } else updInfo.textContent = `Tu as la dernière version (${u.current}).`;
+      } catch (e) { updInfo.textContent = errMsg(e); }
+      searchUpdate.disabled = false;
+    });
+    updBtns.append(searchUpdate);
 
     // ---- contrôle parental
     const newPin = async (old) => {
@@ -208,7 +229,13 @@ export function createSettings(app) {
 
       h("h2", { class: "sec" }, "Interface"),
       h("div", { class: "card" },
-        row("Mode d'affichage", "Automatique détecte Android TV et les grands écrans. TV : menu latéral, navigation à la télécommande.", uiSel)),
+        toggle("Aperçu vidéo des chaînes", "Sur grand écran et TV, la chaîne sélectionnée se lit en miniature (sans le son) dans le panneau de droite ; OK ou clic l'ouvre en plein écran. Utilise une connexion du fournisseur pendant l'aperçu.", "live_preview"),
+        row("Mode d'affichage", "Automatique détecte Android TV et les grands écrans. TV : menu latéral, navigation à la télécommande.", uiSel, "sel")),
+
+      h("h2", { class: "sec" }, "Application"),
+      h("div", { class: "card" },
+        toggle("Chercher les mises à jour au lancement", "Une fois par jour, l'app regarde sur GitHub s'il existe une version plus récente (aucune donnée de ton compte n'est envoyée). L'installation reste manuelle.", "check_updates"),
+        h("div", { class: "set-row col" }, updInfo, updBtns)),
 
       h("h2", { class: "sec" }, "Réseau"),
       h("div", { class: "card" },
