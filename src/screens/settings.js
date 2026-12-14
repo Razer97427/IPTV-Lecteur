@@ -156,7 +156,7 @@ export function createSettings(app) {
       h("div", { class: "row wrap" },
         btn("Actualiser le catalogue", () => app.reload(true), ""),
         btn("Changer de profil", () => app.logout())),
-      h("div", { class: "row wrap" }, btn("Ajouter un profil depuis un autre appareil", () => openProvision(), "")),
+      h("div", { class: "row wrap" }, btn("Ajouter un profil depuis un autre appareil", () => openProvision((p) => app.connect(p)), "")),
 
       h("h2", { class: "sec" }, "Catalogue & démarrage"),
       h("div", { class: "card" },

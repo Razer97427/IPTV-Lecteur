@@ -5,10 +5,12 @@ import { sheet } from "../nav.js";
 /**
  * « Configurer depuis un autre appareil » : l'appli ouvre une page sur le réseau local (QR code + adresse).
  * Un téléphone ou un PC du même réseau y saisit un profil Xtream / M3U, qui arrive ici.
- * `onAdded` est appelé à chaque profil reçu. La page se ferme avec l'écran (ou au bout de 10 minutes).
+ * Dès qu'un profil arrive, l'écran se ferme et `onAdded({ id, name, updated })` est appelé (en général : ouvrir le profil).
+ * La page locale se ferme avec l'écran (ou au bout de 10 minutes).
  */
 export async function openProvision(onAdded) {
   let closed = false;
+  let received = false;
   let timer = 0;
   const unlisten = [];
   const qr = h("div", { class: "qr hidden" });
@@ -28,7 +30,7 @@ export async function openProvision(onAdded) {
     qr, url, copyBtn, others, status, timeLeft,
     h("p", { class: "muted small" }, "L'échange reste sur ton réseau local, sans chiffrement : à faire sur un réseau de confiance. La page se ferme quand tu quittes cet écran. Si rien ne se charge, vérifie que le pare-feu autorise l'application sur les réseaux privés."));
 
-  sheet({
+  const layer = sheet({
     title: "Configurer depuis un autre appareil",
     content,
     onClose: () => {
@@ -40,10 +42,17 @@ export async function openProvision(onAdded) {
   });
 
   unlisten.push(await on("profile-added", (p) => {
+    if (received || closed) return;
+    received = true;
+    clearInterval(timer);
+    timeLeft.textContent = "";
     status.className = "hint ok";
-    status.textContent = `✔ Profil « ${p.name} » ${p.updated ? "mis à jour" : "reçu"}`;
-    toast(`Profil « ${p.name} » ${p.updated ? "mis à jour" : "reçu"}`, 2500);
-    onAdded && onAdded(p);
+    status.textContent = `✔ Profil « ${p.name} » ${p.updated ? "mis à jour" : "reçu"} · ouverture en cours…`;
+    // on laisse lire le message une seconde, puis on ferme l'écran et on ouvre le profil
+    setTimeout(() => {
+      layer.close();
+      onAdded && onAdded(p);
+    }, 1000);
   }));
   unlisten.push(await on("provision-ended", () => {
     if (closed) return;

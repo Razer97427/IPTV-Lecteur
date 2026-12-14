@@ -49,10 +49,8 @@ export async function renderLogin(root, ctx) {
       screen.append(h("div", { class: "empty" }, h("p", null, "Aucun profil pour l'instant."), h("p", { class: "muted" }, "Ajoute ton abonnement IPTV pour commencer.")));
     }
     screen.append(h("button", { class: "btn big", onClick: () => form(null) }, "+ Ajouter un profil"));
-    screen.append(h("button", { class: "btn ghost big", onClick: () => openProvision(async () => {
-      profiles.splice(0, profiles.length, ...(await api.listProfiles()));
-      list();
-    }) }, "Configurer depuis un autre appareil"));
+    // le profil reçu s'ouvre tout seul (la connexion affiche sa progression)
+    screen.append(h("button", { class: "btn ghost big", onClick: () => openProvision((p) => ctx.connect(p)) }, "Configurer depuis un autre appareil"));
   }
 
   function form(existing) {

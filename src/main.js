@@ -41,6 +41,8 @@ const app = {
   views: {},
   goTab: (id) => shell?.go(id),
   reload: (refresh) => connectProfile(app.profile, refresh),
+  /** Ouvre (connecte) un profil : { id, name } suffit. */
+  connect: (p) => connectProfile(p),
   logout: () => {
     destroyShell();
     showLogin();
