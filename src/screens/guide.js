@@ -1,5 +1,5 @@
 import { api, on } from "../api.js";
-import { h, icon, logo, toast, errMsg, fmtClock, debounce } from "../util.js";
+import { h, icon, logo, toast, errMsg, fmtClock, fmtDay, debounce } from "../util.js";
 import { openLayer, sheet } from "../nav.js";
 import { openPlayer } from "../player.js";
 import { ensureUnlocked } from "../dialogs.js";
@@ -11,16 +11,6 @@ let searchMode = "chan"; // "chan" : on cherche une chaîne ; "prog" : on cherch
 export function resetGuide() {
   guideCat = { id: "all", name: "Toutes les chaînes" };
 }
-
-const fmtDay = (ts) => {
-  const d = new Date(ts * 1000);
-  const t0 = new Date(); t0.setHours(0, 0, 0, 0);
-  const diff = Math.round((new Date(d).setHours(0, 0, 0, 0) - t0.getTime()) / 86400000);
-  if (diff === 0) return "Aujourd'hui";
-  if (diff === 1) return "Demain";
-  if (diff === -1) return "Hier";
-  return d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "short" });
-};
 
 /** Guide TV : grille horaire des programmes (XMLTV), avec rappels, enregistrement programmé et replay. */
 export async function openGuide(app) {
@@ -127,7 +117,7 @@ export async function openGuide(app) {
   // ---------------------------------------------------------------- lignes
   function playChan(it, idx) {
     openPlayer({
-      kind: "live", id: it.id, title: it.name, logo: it.logo, ext: it.ext,
+      kind: "live", id: it.id, title: it.name, logo: it.logo, ext: it.ext, archive: it.archive,
       ctx: idx >= 0 ? { kind: "live", cat: chanQuery ? "all" : guideCat.id, query: chanQuery, sort: null, index: idx, total: st.total } : undefined,
     });
   }

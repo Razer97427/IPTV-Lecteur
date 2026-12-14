@@ -60,6 +60,17 @@ export const icons = {
   backspace: '<path d="M21 5H9l-6 7 6 7h12z"/><path d="m13 9 4 6M17 9l-4 6"/>',
 };
 
+/** « Aujourd'hui », « Demain », « Hier » ou « lundi 5 déc. ». */
+export const fmtDay = (ts) => {
+  const d = new Date(ts * 1000);
+  const t0 = new Date(); t0.setHours(0, 0, 0, 0);
+  const diff = Math.round((new Date(d).setHours(0, 0, 0, 0) - t0.getTime()) / 86400000);
+  if (diff === 0) return "Aujourd'hui";
+  if (diff === 1) return "Demain";
+  if (diff === -1) return "Hier";
+  return d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "short" });
+};
+
 export function icon(name, size = 22, extra = "") {
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   s.setAttribute("viewBox", "0 0 24 24");

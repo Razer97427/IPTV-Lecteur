@@ -100,7 +100,7 @@ pub fn delete_profile(st: St, id: String) -> Result<(), String> {
     let mut g = st.profiles.lock().unwrap();
     g.retain(|p| p.id != id);
     store::save_json(&st.dir.join("profiles.json"), &*g)?;
-    for f in [format!("catalog_{id}.json"), format!("user_{id}.json")] {
+    for f in [format!("catalog_{id}.json"), format!("user_{id}.json"), format!("epg_{id}.gz")] {
         let _ = std::fs::remove_file(st.dir.join(f));
     }
     let mut a = st.active.lock().unwrap();
@@ -1257,6 +1257,7 @@ pub fn clear_history(st: St) {
 pub fn clear_catalog_cache(st: St) -> Result<(), String> {
     let id = active_profile(&st)?.id;
     let _ = std::fs::remove_file(st.dir.join(format!("catalog_{id}.json")));
+    let _ = std::fs::remove_file(st.dir.join(format!("epg_{id}.gz")));
     *st.epg.lock().unwrap() = None;
     Ok(())
 }
@@ -1388,7 +1389,7 @@ pub async fn load_epg(app: AppHandle, st: St<'_>, force: bool) -> Result<epg::Ep
     };
     if !force {
         if let Some(s) = st.epg.lock().unwrap().as_ref() {
-            if s.profile_id == profile.id && now() - s.fetched_at < 6 * 3600 {
+            if s.profile_id == profile.id && now() - s.fetched_at < EPG_TTL {
                 return Ok(s.status());
             }
         }
@@ -1396,9 +1397,66 @@ pub async fn load_epg(app: AppHandle, st: St<'_>, force: bool) -> Result<epg::Ep
     if st.epg_busy.swap(true, Ordering::SeqCst) {
         return Err("Le guide est déjà en cours de chargement".into());
     }
-    let res = load_epg_inner(&app, &st, &profile, &catalog).await;
+    let res = load_epg_cached(&app, &st, &profile, &catalog, force).await;
     st.epg_busy.store(false, Ordering::SeqCst);
     res
+}
+
+/// Durée pendant laquelle le guide est réutilisé sans retéléchargement (mémoire ou copie du disque).
+const EPG_TTL: i64 = 6 * 3600;
+/// Une copie plus ancienne ne sert plus que si le téléchargement échoue (hors ligne, serveur en panne).
+const EPG_STALE_MAX: i64 = 3 * 86400;
+
+/// Copie du guide sur disque : la reprendre au lancement évite de le retélécharger à chaque fois.
+async fn load_epg_cached(app: &AppHandle, st: &AppState, profile: &Profile, catalog: &Catalog, force: bool) -> Result<epg::EpgStatus, String> {
+    let settings = st.settings.lock().unwrap().clone();
+    let sig = epg_sources(profile, &settings, catalog)
+        .ok()
+        .map(|s| epg::signature(&s.iter().map(|(_, u)| u.as_str()).collect::<Vec<_>>(), catalog.live.len()));
+    let path = st.dir.join(format!("epg_{}.gz", profile.id));
+    let from_disk = match sig {
+        Some(sig) => {
+            let (p, id) = (path.clone(), profile.id.clone());
+            tauri::async_runtime::spawn_blocking(move || epg::EpgStore::load_cache(&p, &id, sig))
+                .await
+                .ok()
+                .flatten()
+        }
+        None => None,
+    };
+    if let Some(s) = from_disk {
+        if !force && now() - s.fetched_at < EPG_TTL {
+            let status = s.status();
+            *st.epg.lock().unwrap() = Some(Arc::new(s));
+            return Ok(status);
+        }
+        // copie trop vieille : on tente un téléchargement et on la garde en secours
+        return match load_epg_inner(app, st, profile, catalog).await {
+            Ok(status) => {
+                save_epg_cache(st, &path, sig);
+                Ok(status)
+            }
+            Err(e) if now() - s.fetched_at < EPG_STALE_MAX => {
+                let _ = app.emit("epg-progress", format!("Guide hors ligne : copie enregistrée ({e})"));
+                let status = s.status();
+                *st.epg.lock().unwrap() = Some(Arc::new(s));
+                Ok(status)
+            }
+            Err(e) => Err(e),
+        };
+    }
+    let status = load_epg_inner(app, st, profile, catalog).await?;
+    save_epg_cache(st, &path, sig);
+    Ok(status)
+}
+
+/// Enregistre le guide qui vient d'être chargé (en arrière-plan : le fichier peut peser quelques Mo).
+fn save_epg_cache(st: &AppState, path: &std::path::Path, sig: Option<u64>) {
+    let (Some(sig), Some(store_)) = (sig, st.epg.lock().unwrap().clone()) else { return };
+    let path = path.to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = store_.save_cache(&path, sig);
+    });
 }
 
 async fn load_epg_inner(app: &AppHandle, st: &AppState, profile: &Profile, catalog: &Catalog) -> Result<epg::EpgStatus, String> {

@@ -28,7 +28,7 @@ export function openSearch(app) {
       : null;
 
   const chanCard = (it, i, q, total) =>
-    h("div", { class: "hcard chan", tabindex: "0", onClick: () => openPlayer({ kind: "live", id: it.id, title: it.name, logo: it.logo, ext: it.ext, ctx: { kind: "live", cat: "all", query: q, sort: null, index: i, total } }) },
+    h("div", { class: "hcard chan", tabindex: "0", onClick: () => openPlayer({ kind: "live", id: it.id, title: it.name, logo: it.logo, ext: it.ext, archive: it.archive, ctx: { kind: "live", cat: "all", query: q, sort: null, index: i, total } }) },
       h("div", { class: "hthumb sq" }, logo(it.logo, it.name, "sq")), h("div", { class: "hcard-title" }, it.name));
   const posterCard = (it) =>
     h("div", { class: "hcard", tabindex: "0", onClick: () => openDetail(it, app) },

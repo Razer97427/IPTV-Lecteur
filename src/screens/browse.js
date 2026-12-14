@@ -77,7 +77,7 @@ export function createBrowse(kind, app) {
 
   const play = (item, idx) =>
     openPlayer({
-      kind: "live", id: item.id, title: item.name, logo: item.logo, ext: item.ext,
+      kind: "live", id: item.id, title: item.name, logo: item.logo, ext: item.ext, archive: item.archive,
       ctx: { kind: "live", cat: st.cat, query: st.query, sort: st.sort, index: idx, total: vl.total },
     });
 

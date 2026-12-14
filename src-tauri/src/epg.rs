@@ -1,10 +1,10 @@
 //! Guide des programmes : téléchargement et lecture d'un fichier XMLTV, calculs de dates (sans dépendance chrono).
 
 use quick_xml::{events::Event, Reader};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, io::Read, time::Duration};
 
-#[derive(Serialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Prog {
     pub start: i64,
     pub end: i64,
@@ -13,7 +13,7 @@ pub struct Prog {
 }
 
 /// État d'une source de guide (chargée ou en erreur).
-#[derive(Serialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct SourceInfo {
     pub label: String,
     pub ok: bool,
@@ -158,6 +158,83 @@ pub async fn fetch(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, String>
         return Ok(out);
     }
     Ok(bytes.to_vec())
+}
+
+// ---------------------------------------------------------------- copie sur disque
+
+/// Contenu du fichier de cache : le guide déjà lu, pour ne pas le retélécharger à chaque lancement.
+#[derive(Serialize, Deserialize)]
+struct Cached {
+    v: u32,
+    /// empreinte des adresses de guide + taille du catalogue : change quand on modifie les réglages ou le catalogue
+    sig: u64,
+    profile_id: String,
+    fetched_at: i64,
+    programmes: usize,
+    total_live: usize,
+    sources: Vec<SourceInfo>,
+    by_chan: HashMap<String, Vec<Prog>>,
+}
+
+const CACHE_VERSION: u32 = 1;
+
+/// Empreinte stable (FNV-1a) : on ne stocke jamais les adresses elles-mêmes (elles contiennent des identifiants).
+pub fn signature(parts: &[&str], live_count: usize) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut feed = |b: &[u8]| {
+        for &x in b {
+            h ^= x as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h ^= 0xff;
+        h = h.wrapping_mul(0x100000001b3);
+    };
+    for p in parts {
+        feed(p.as_bytes());
+    }
+    feed(&live_count.to_le_bytes());
+    h
+}
+
+impl EpgStore {
+    /// Écrit le guide (JSON compressé) ; erreur ignorable : ce n'est qu'un cache.
+    pub fn save_cache(&self, path: &std::path::Path, sig: u64) -> Result<(), String> {
+        use std::io::Write;
+        let c = Cached {
+            v: CACHE_VERSION,
+            sig,
+            profile_id: self.profile_id.clone(),
+            fetched_at: self.fetched_at,
+            programmes: self.programmes,
+            total_live: self.total_live,
+            sources: self.sources.clone(),
+            by_chan: self.by_chan.clone(),
+        };
+        let json = serde_json::to_vec(&c).map_err(|e| e.to_string())?;
+        let tmp = path.with_extension("tmp");
+        let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        let mut z = flate2::write::GzEncoder::new(f, flate2::Compression::fast());
+        z.write_all(&json).map_err(|e| e.to_string())?;
+        z.finish().map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    }
+
+    /// Relit la copie du disque ; `None` si elle manque, est illisible ou ne correspond plus (profil, réglages, catalogue).
+    pub fn load_cache(path: &std::path::Path, profile_id: &str, sig: u64) -> Option<EpgStore> {
+        let f = std::fs::File::open(path).ok()?;
+        let c: Cached = serde_json::from_reader(std::io::BufReader::new(flate2::read::GzDecoder::new(f))).ok()?;
+        if c.v != CACHE_VERSION || c.sig != sig || c.profile_id != profile_id {
+            return None;
+        }
+        Some(EpgStore {
+            profile_id: c.profile_id,
+            fetched_at: c.fetched_at,
+            by_chan: c.by_chan,
+            programmes: c.programmes,
+            sources: c.sources,
+            total_live: c.total_live,
+        })
+    }
 }
 
 // ---------------------------------------------------------------- lecture XMLTV
@@ -624,5 +701,29 @@ mod tests {
         let s = parse(xml.as_bytes(), &needed, &by_name, 1704110400, 86400 * 400);
         println!("{} Mo, {} chaînes, {} programmes en {:?}", xml.len() / 1_000_000, s.by_chan.len(), s.programmes, t0.elapsed());
         assert_eq!(s.by_chan.len(), 3000);
+    }
+
+    #[test]
+    fn copie_disque_aller_retour() {
+        let dir = std::env::temp_dir().join(format!("iptv-epg-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("epg_p1.gz");
+        let mut s = EpgStore { profile_id: "p1".into(), fetched_at: 1234, programmes: 1, total_live: 7, ..Default::default() };
+        s.by_chan.insert("tf1.fr".into(), vec![Prog { start: 10, end: 20, title: "Journal é".into(), desc: "d".into() }]);
+        s.sources.push(SourceInfo { label: "Fournisseur".into(), ok: true, channels: 1, programmes: 1, error: String::new() });
+        let sig = signature(&["http://a/xmltv.php?username=u&password=p"], 7);
+        s.save_cache(&path, sig).unwrap();
+        let r = EpgStore::load_cache(&path, "p1", sig).expect("relu");
+        assert_eq!((r.fetched_at, r.programmes, r.total_live), (1234, 1, 7));
+        assert_eq!(r.by_chan["tf1.fr"][0].title, "Journal é");
+        assert_eq!(r.sources[0].label, "Fournisseur");
+        // autre profil, autres adresses ou catalogue différent : la copie est refusée
+        assert!(EpgStore::load_cache(&path, "p2", sig).is_none());
+        assert!(EpgStore::load_cache(&path, "p1", signature(&["http://b/xmltv.php"], 7)).is_none());
+        assert!(EpgStore::load_cache(&path, "p1", signature(&["http://a/xmltv.php?username=u&password=p"], 8)).is_none());
+        // fichier abîmé : pas de plantage
+        std::fs::write(&path, b"pas du gzip").unwrap();
+        assert!(EpgStore::load_cache(&path, "p1", sig).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

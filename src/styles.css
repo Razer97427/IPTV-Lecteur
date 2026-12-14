@@ -475,3 +475,21 @@ body.kbd .g-prog:focus, body.kbd .g-chan:focus { outline: 3px solid #fff; outlin
 .prov-left { text-align: center; }
 .hint.ok { background: #4ade8018; border-color: #4ade8055; color: #86efac; }
 .hint.err { background: #ff5d6c18; border-color: #ff5d6c55; color: #ff9aa8; }
+
+/* panneau « programmes de la chaîne » du lecteur (← → à la télécommande) */
+.p-epgpanel { position: absolute; left: calc(var(--sal) + 14px); right: calc(var(--sar) + 14px); bottom: calc(var(--sab) + 14px); z-index: 8; max-width: 980px; margin: 0 auto; background: #0e121cf2; border: 1px solid #ffffff1a; border-radius: 20px; padding: 14px 16px 12px; box-shadow: 0 20px 60px #000c; backdrop-filter: blur(12px); display: flex; flex-direction: column; gap: 8px; cursor: default; }
+.pe-head { font-weight: 800; font-size: 15px; padding-right: 36px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pe-close { position: absolute; top: 8px; right: 10px; width: 32px; height: 32px; border-radius: 99px; display: grid; place-items: center; background: #ffffff1a; }
+.pe-track { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; padding: 3px 2px; }
+.pe-track::-webkit-scrollbar { display: none; }
+.pe-card { flex: none; width: 168px; padding: 9px 11px; border-radius: 12px; background: #ffffff12; border: 2px solid transparent; cursor: pointer; }
+.pe-card.past { opacity: .55; }
+.pe-card.now { background: #8b6cff33; }
+.pe-card.sel { border-color: var(--accent2); background: #2dd4ff1f; opacity: 1; }
+.pe-time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pe-title { font-size: 13.5px; font-weight: 700; margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.pe-meta { font-size: 13px; font-weight: 700; color: var(--accent2); }
+.pe-desc { font-size: 13px; line-height: 1.45; color: #d7dbea; max-height: 4.4em; overflow: auto; }
+.pe-foot { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.pe-act { padding: 8px 16px; }
+.pe-keys { font-size: 12px; color: var(--muted); }

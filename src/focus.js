@@ -85,7 +85,7 @@ export function initFocus() {
       if (isRange(t) && (dir === "left" || dir === "right")) { setKbd(true); return; } // le curseur bouge nativement
       if (t.tagName === "SELECT") return;
       // lecteur sans interface visible : c'est le lecteur qui interprète les flèches (zapping, avance)
-      if (document.querySelector(".player:not(.ui)")) return;
+      if (document.querySelector(".player:not(.ui), .player.epg-open")) return;
       setKbd(true);
       if (moveFocus(dir)) e.preventDefault();
     } else if (e.key === "Enter" || e.key === " ") {

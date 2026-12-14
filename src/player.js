@@ -1,7 +1,7 @@
 import Hls from "hls.js";
 import mpegts from "mpegts.js";
 import { api } from "./api.js";
-import { h, icon, fmtTime, fmtClock, toast, errMsg } from "./util.js";
+import { h, icon, fmtTime, fmtClock, fmtDay, toast, errMsg } from "./util.js";
 import { openLayer, sheet } from "./nav.js";
 
 let current = null; // un seul lecteur à la fois
@@ -72,6 +72,7 @@ export async function openPlayer(o) {
   const epChips = eps
     ? [chip("Épisode précédent", () => playEpisode(state.epIndex - 1), "prev"), chip("Épisode suivant", () => playEpisode(state.epIndex + 1), "next"), chip("Épisodes", () => openEpisodes(), "list")]
     : [];
+  const liveChips = isLive && !o.localId ? [chip("Programmes", () => openEpg(), "list")] : [];
   const numBox = h("div", { class: "p-num hidden" });
   const nextCard = h("div", { class: "p-next hidden" });
 
@@ -101,7 +102,7 @@ export async function openPlayer(o) {
       isLive
         ? h("div", { class: "p-livebadge" }, h("i"), "EN DIRECT")
         : h("div", { class: "p-seekrow" }, timeEl, seek, durEl),
-      h("div", { class: "p-actions" }, epChips, btn("full", () => toggleFullscreen(), 22))
+      h("div", { class: "p-actions" }, epChips, liveChips, btn("full", () => toggleFullscreen(), 22))
     )
   );
   document.body.append(root);
@@ -178,6 +179,20 @@ export async function openPlayer(o) {
     // numéro de chaîne tapé au clavier / à la télécommande
     if (isLive && /^[0-9]$/.test(k)) { handled(); return typeNum(k); }
     if (isLive && k === "Enter" && state.num) { handled(); return commitNum(); }
+    // panneau « programmes » ouvert : ← → parcourent les programmes, ↑ ↓ changent de chaîne
+    if (isLive && ep.open) {
+      bumpEpg();
+      if (k === "ArrowLeft") { handled(); ep.sel = Math.max(0, ep.sel - 1); return drawEpg(); }
+      if (k === "ArrowRight") { handled(); ep.sel = Math.min(ep.list.length - 1, ep.sel + 1); return drawEpg(); }
+      if (k === "ArrowUp" || k === "PageUp") { handled(); return zap(-1); }
+      if (k === "ArrowDown" || k === "PageDown") { handled(); return zap(1); }
+      if (k === "Enter" || k === " ") { handled(); return epgActivate(); }
+      if (k === "Escape" || k === "Backspace" || k === "i" || k === "Info" || k === "GoBack") { handled(); return closeEpg(); }
+    }
+    // touches de chaîne, quelle que soit l'interface affichée
+    if (isLive && (k === "ChannelUp" || k === "PageDown")) { handled(); return zap(1); }
+    if (isLive && (k === "ChannelDown" || k === "PageUp")) { handled(); return zap(-1); }
+    if (isLive && !state.o.localId && (k === "i" || k === "Info" || k === "Guide")) { handled(); return openEpg(); }
     // touches média (télécommandes, claviers)
     if (k === "MediaPlayPause") { handled(); return togglePlay(); }
     if (k === "MediaPlay") { handled(); return video.play().catch(() => {}); }
@@ -191,8 +206,8 @@ export async function openPlayer(o) {
     if (!hidden) { showUi(); if (k === " " && e.target === document.body) { handled(); togglePlay(); } return; }
     // interface masquée : les flèches pilotent directement la lecture
     if (k === "Enter" || k === " " || k === "k") { handled(); togglePlay(); showUi(); }
-    else if (k === "ArrowLeft") { handled(); isLive ? showUi() : skip(-10); }
-    else if (k === "ArrowRight") { handled(); isLive ? showUi() : skip(10); }
+    else if (k === "ArrowLeft") { handled(); isLive ? (state.o.localId ? showUi() : openEpg()) : skip(-10); }
+    else if (k === "ArrowRight") { handled(); isLive ? (state.o.localId ? showUi() : openEpg()) : skip(10); }
     else if (k === "ArrowDown") { handled(); isLive ? zap(1) : showUi(); }
     else if (k === "ArrowUp") { handled(); isLive ? zap(-1) : showUi(); }
   };
@@ -404,11 +419,12 @@ export async function openPlayer(o) {
   }
 
   function switchLive(it, ctx) {
-    state.o = { ...state.o, id: it.id, title: it.name, logo: it.logo, ext: it.ext, ctx };
+    state.o = { ...state.o, id: it.id, title: it.name, logo: it.logo, ext: it.ext, archive: it.archive, ctx };
     state.triedAlt = false;
     state.fmtOverride = null;
     state.retry = 0;
     titleEl.textContent = it.name;
+    if (ep.open) { ep.list = []; ep.sel = 0; drawEpg(); loadEpgPanel(); bumpEpg(); }
     subEl.textContent = "";
     epgBar.firstChild.style.width = "0%";
     flash(it.name);
@@ -438,6 +454,134 @@ export async function openPlayer(o) {
     } catch (e) {
       toast(errMsg(e));
     }
+  }
+
+  // ---------------------------------------------------------------- programmes de la chaîne (← →)
+  const ep = { open: false, closing: false, list: [], sel: 0, layer: null, timer: 0, token: 0, kicked: false };
+  const epHead = h("div", { class: "pe-head" });
+  const epTrack = h("div", { class: "pe-track" });
+  const epMeta = h("div", { class: "pe-meta" });
+  const epDesc = h("div", { class: "pe-desc" });
+  const epAct = h("button", { class: "btn pe-act hidden", onClick: (e) => { e.stopPropagation(); epgActivate(); } });
+  const epPanel = h("div", { class: "p-epgpanel hidden", onClick: (e) => e.stopPropagation() },
+    h("button", { class: "pe-close", title: "Fermer", onClick: (e) => { e.stopPropagation(); closeEpg(); } }, icon("close", 18)),
+    epHead, epTrack, epMeta, epDesc,
+    h("div", { class: "pe-foot" }, epAct, h("div", { class: "pe-keys" }, "← → programmes · ↑ ↓ chaîne · Échap fermer")));
+  root.append(epPanel);
+
+  /** Laisse le panneau ouvert 12 s après la dernière touche. */
+  function bumpEpg() {
+    clearTimeout(ep.timer);
+    ep.timer = setTimeout(closeEpg, 12000);
+  }
+
+  function openEpg() {
+    if (!isLive || state.o.localId || ep.open || state.dead) return;
+    ep.open = true;
+    ep.closing = false;
+    // le panneau est un calque : Retour (Android) le ferme avant de quitter le lecteur
+    ep.layer = openLayer(() => {
+      ep.open = false;
+      ep.closing = false;
+      ep.layer = null;
+      clearTimeout(ep.timer);
+      epPanel.classList.add("hidden");
+      root.classList.remove("epg-open");
+    });
+    root.classList.add("epg-open");
+    root.classList.remove("ui");
+    if (root.contains(document.activeElement)) document.activeElement.blur();
+    epPanel.classList.remove("hidden");
+    ep.list = [];
+    ep.sel = 0;
+    drawEpg();
+    loadEpgPanel();
+    bumpEpg();
+    // guide complet pas encore chargé (lancement récent, jamais ouvert) : on le charge puis on redessine
+    if (!ep.kicked) {
+      ep.kicked = true;
+      api.epgStatus().then((s) => { if (!s.loaded) api.loadEpg(false).then(() => ep.open && loadEpgPanel()).catch(() => {}); }).catch(() => {});
+    }
+  }
+
+  function closeEpg() {
+    if (!ep.open || ep.closing || !ep.layer) return;
+    ep.closing = true;
+    ep.layer.close();
+  }
+
+  async function loadEpgPanel() {
+    const id = state.o.id, tok = ++ep.token;
+    const now = Date.now() / 1000;
+    const past = state.o.archive > 0 ? Math.min(state.o.archive, 7) * 86400 : 3 * 3600;
+    let list = [];
+    try {
+      const g = await api.getGuide([id], now - past, now + 36 * 3600);
+      list = (g[id] || []).slice().sort((a, b) => a.start - b.start);
+    } catch {}
+    if (tok !== ep.token || !ep.open) return;
+    ep.list = list;
+    let i = list.findIndex((p) => p.start <= now && p.end > now);
+    if (i < 0) i = list.findIndex((p) => p.start > now);
+    ep.sel = Math.max(0, i);
+    drawEpg(true);
+  }
+
+  /** Ce que fait « OK » sur le programme choisi (null : rien). */
+  function epgAction(p) {
+    const now = Date.now() / 1000;
+    const name = state.o.title || "";
+    if (p.start <= now && p.end > now) return { label: "Retour au direct", run: () => closeEpg() };
+    if (p.end <= now) {
+      if (state.o.archive === 0) return null;
+      return {
+        label: "Revoir (replay)",
+        run: () => {
+          const o2 = { kind: "live", id: state.o.id, title: `${p.title} — ${name}`, logo: state.o.logo, catchup: { start: p.start, end: p.end } };
+          closeEpg();
+          close();
+          setTimeout(() => openPlayer(o2), 350); // le temps que l'ancien lecteur soit refermé
+        },
+      };
+    }
+    return {
+      label: `Me rappeler à ${fmtClock(p.start)}`,
+      run: async () => {
+        try {
+          await api.addReminder({ chanId: state.o.id, chanName: name, logo: state.o.logo, title: p.title, start: p.start });
+          flash(`Rappel à ${fmtClock(p.start)}`);
+        } catch (e) { toast(errMsg(e), 4000); }
+      },
+    };
+  }
+  function epgActivate() {
+    const p = ep.list[ep.sel];
+    const a = p && epgAction(p);
+    if (a) a.run();
+  }
+
+  function drawEpg(scroll = false) {
+    const now = Date.now() / 1000;
+    const pos = state.o.ctx && state.o.ctx.total ? ` · ${state.o.ctx.index + 1}/${state.o.ctx.total}` : "";
+    epHead.textContent = (state.o.title || "") + pos;
+    epTrack.replaceChildren(...ep.list.map((p, i) =>
+      h("div", {
+        class: "pe-card" + (i === ep.sel ? " sel" : "") + (p.end <= now ? " past" : p.start <= now ? " now" : ""),
+        onClick: (e) => { e.stopPropagation(); ep.sel = i; bumpEpg(); drawEpg(); },
+      }, h("div", { class: "pe-time" }, `${fmtClock(p.start)} – ${fmtClock(p.end)}`), h("div", { class: "pe-title" }, p.title || "—"))));
+    const p = ep.list[ep.sel];
+    if (!p) {
+      epMeta.textContent = "";
+      epDesc.textContent = scroll ? "Aucun programme connu pour cette chaîne." : "Chargement…";
+      epAct.classList.add("hidden");
+      return;
+    }
+    epMeta.textContent = `${p.title || "—"} · ${fmtDay(p.start)} ${fmtClock(p.start)} – ${fmtClock(p.end)}`;
+    epDesc.textContent = p.desc || "Pas de description pour ce programme.";
+    const a = epgAction(p);
+    epAct.classList.toggle("hidden", !a);
+    if (a) epAct.textContent = "OK · " + a.label;
+    epTrack.children[ep.sel]?.scrollIntoView({ inline: "center", block: "nearest", behavior: scroll ? "auto" : "smooth" });
   }
 
   // ---------------------------------------------------------------- épisodes
@@ -669,6 +813,7 @@ export async function openPlayer(o) {
     clearTimeout(state.epgTimer);
     clearTimeout(state.uiTimer);
     clearTimeout(state.sleepTimer);
+    clearTimeout(ep.timer);
     document.removeEventListener("keydown", onKey);
     document.removeEventListener("visibilitychange", onVis);
     if (state.recording) api.pauseDownload(state.recording).catch(() => {});
@@ -679,7 +824,7 @@ export async function openPlayer(o) {
     root.remove();
     if (current === handle) current = null;
   }
-  const handle = { destroy: () => layer.close() };
+  const handle = { destroy: () => { closeEpg(); layer.close(); } };
   current = handle;
 
   try { cfg = { ...cfg, ...(await api.getSettings()) }; } catch {}

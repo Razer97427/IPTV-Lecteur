@@ -28,7 +28,7 @@ export function createHome(app) {
       h("div", { class: "hcard-title" }, it.name));
 
   const chanCard = (it, idx, total) =>
-    h("div", { class: "hcard chan", tabindex: "0", onClick: () => openPlayer({ kind: "live", id: it.id, title: it.name, logo: it.logo, ext: it.ext, ctx: { kind: "live", cat: "fav", query: "", sort: null, index: idx, total } }) },
+    h("div", { class: "hcard chan", tabindex: "0", onClick: () => openPlayer({ kind: "live", id: it.id, title: it.name, logo: it.logo, ext: it.ext, archive: it.archive, ctx: { kind: "live", cat: "fav", query: "", sort: null, index: idx, total } }) },
       h("div", { class: "hthumb sq" }, logo(it.logo, it.name, "sq")), h("div", { class: "hcard-title" }, it.name));
 
   /** Bannière : un film récent mis en avant (fond HD depuis la fiche si disponible). */
