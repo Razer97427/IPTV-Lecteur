@@ -51,6 +51,8 @@ pub struct Settings {
     pub hide_locked: bool,
     /// Adresse XMLTV personnalisée (guide des programmes). Vide = celle du fournisseur Xtream.
     pub xmltv_url: String,
+    /// Ton guide (adresse XMLTV des réglages) prioritaire sur celui du fournisseur. Faux : le fournisseur d'abord, ton guide comble les trous.
+    pub epg_home_first: bool,
 }
 
 impl Default for Settings {
@@ -72,6 +74,7 @@ impl Default for Settings {
             pin_hash: String::new(),
             hide_locked: false,
             xmltv_url: String::new(),
+            epg_home_first: false,
         }
     }
 }
@@ -126,6 +129,18 @@ pub struct Item {
 
 fn is_zero(n: &u32) -> bool {
     *n == 0
+}
+
+impl Item {
+    /// Clé de la chaîne dans le guide : son identifiant XMLTV en minuscules, ou « ~id » quand le catalogue n'en donne pas
+    /// (la chaîne ne peut alors être rapprochée du guide que par son nom).
+    pub fn epg_key(&self) -> String {
+        if self.epg.trim().is_empty() {
+            format!("~{}", self.id)
+        } else {
+            self.epg.trim().to_lowercase()
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Default)]

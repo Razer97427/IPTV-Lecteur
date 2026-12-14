@@ -57,15 +57,25 @@ export function createSettings(app) {
     });
 
     // ---- guide XMLTV
-    const xml = h("input", { value: s.xmltv_url || "", placeholder: "Vide = guide du fournisseur Xtream", spellcheck: "false", autocapitalize: "off", onChange: () => { s.xmltv_url = xml.value.trim(); save(); } });
-    const epgInfo = h("div", { class: "set-desc" }, epg.loaded ? `Guide chargé : ${epg.channels} chaînes · ${epg.programmes} programmes · ${fmtWhen(epg.fetched_at)}` : "Le guide n'est pas encore chargé (il se charge à l'ouverture du Guide TV).");
+    const xml = h("input", { value: s.xmltv_url || "", placeholder: "http://mon-serveur:3001/guide-mix.xml", spellcheck: "false", autocapitalize: "off", onChange: () => { s.xmltv_url = xml.value.trim(); save(); epgInfo.textContent = "Adresse enregistrée : clique sur « Recharger le guide » pour la prendre en compte."; } });
+    // résumé du guide : couverture (chaînes avec programmes / chaînes live) et état de chaque source
+    const epgText = (r) => {
+      if (!r.loaded) return ["Le guide n'est pas encore chargé (il se charge à l'ouverture du Guide TV)."];
+      const lines = [`Guide chargé : ${r.channels}${r.total_live ? " / " + r.total_live : ""} chaînes avec programmes · ${r.programmes} programmes · ${fmtWhen(r.fetched_at)}`];
+      (r.sources || []).forEach((x) => lines.push(x.ok ? `✔ ${x.label} : ${x.channels} chaînes · ${x.programmes} programmes` : `✖ ${x.label} : ${x.error}`));
+      return lines;
+    };
+    const showEpg = (r) => epgInfo.replaceChildren(...epgText(r).map((t) => h("div", null, t)));
+    const epgInfo = h("div", { class: "set-desc" });
+    showEpg(epg);
     const reloadEpg = btn("Recharger le guide", async () => {
       reloadEpg.disabled = true;
       epgInfo.textContent = "Chargement du guide…";
       const un = await on("epg-progress", (t) => (epgInfo.textContent = t));
       try {
         const r = await api.loadEpg(true);
-        epgInfo.textContent = r.programmes ? `Guide chargé : ${r.channels} chaînes · ${r.programmes} programmes` : "Guide chargé mais vide : vérifie l'adresse XMLTV (ou ton fournisseur ne propose pas de guide).";
+        if (r.programmes) showEpg(r);
+        else epgInfo.textContent = "Guide chargé mais vide : vérifie l'adresse XMLTV (ou ton fournisseur ne propose pas de guide).";
       } catch (e) { epgInfo.textContent = errMsg(e); }
       un();
       reloadEpg.disabled = false;
@@ -177,7 +187,8 @@ export function createSettings(app) {
 
       h("h2", { class: "sec" }, "Guide des programmes"),
       h("div", { class: "card" },
-        h("div", { class: "set-row col" }, h("div", { class: "set-label" }, "Adresse XMLTV"), h("div", { class: "set-desc" }, "Facultatif : avec Xtream, ou une playlist M3U qui annonce son guide (url-tvg), l'adresse est trouvée toute seule. À renseigner seulement si le guide reste vide."), xml),
+        h("div", { class: "set-row col" }, h("div", { class: "set-label" }, "Mon guide XMLTV (en plus du fournisseur)"), h("div", { class: "set-desc" }, "Facultatif. Le guide du fournisseur (Xtream, ou annoncé par la playlist) est trouvé tout seul. Si tu renseignes ici ton propre guide, par exemple celui de ton serveur maison, les deux sont chargés et fusionnés : le premier est prioritaire, l'autre comble les trous et les chaînes qu'il ne connaît pas. Les chaînes dont l'identifiant ne correspond pas sont rapprochées par leur nom. Si une adresse ne répond pas (par exemple hors de chez toi), l'autre guide reste utilisé."), xml),
+        toggle("Mon guide en priorité", "Désactivé : le guide du fournisseur passe d'abord et le tien comble les trous.", "epg_home_first"),
         h("div", { class: "set-row col" }, epgInfo, btnRow(reloadEpg))),
 
       h("h2", { class: "sec" }, "Contrôle parental"),

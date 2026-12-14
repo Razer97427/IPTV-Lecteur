@@ -1331,22 +1331,36 @@ pub fn import_backup(st: St, data: String) -> Result<usize, String> {
 
 // ---------------------------------------------------------------- guide des programmes (XMLTV)
 
-/// Adresse du guide, par ordre de priorité : celle saisie dans les réglages, le guide Xtream du compte,
-/// puis pour une playlist M3U : `get.php?username=…&password=…` (= compte Xtream → `xmltv.php`), sinon `url-tvg` de la playlist.
-fn epg_url(profile: &Profile, settings: &Settings, catalog: &Catalog) -> Result<String, String> {
-    if !settings.xmltv_url.trim().is_empty() {
-        return Ok(settings.xmltv_url.trim().to_string());
+/// Sources du guide, dans l'ordre de priorité. Elles sont toutes chargées puis fusionnées :
+/// - ton guide (adresse XMLTV des réglages), s'il est renseigné ;
+/// - le guide du fournisseur : `xmltv.php` d'un compte Xtream, ou pour une playlist M3U le lien `get.php?username=…&password=…`
+///   (= compte Xtream), sinon l'adresse `url-tvg` annoncée par la playlist.
+/// Par défaut le fournisseur passe d'abord et ton guide comble les trous ; l'option `epg_home_first` inverse l'ordre.
+fn epg_sources(profile: &Profile, settings: &Settings, catalog: &Catalog) -> Result<Vec<(String, String)>, String> {
+    let home = settings.xmltv_url.trim();
+    let provider: Option<(String, String)> = if profile.kind == "xtream" {
+        Some(("Fournisseur".into(), xmltv_from(&profile.server, &profile.username, &profile.password)?))
+    } else if let Some(p) = parse_m3u_link(profile.url.clone()) {
+        Some(("Fournisseur".into(), xmltv_from(&p.server, &p.username, &p.password)?))
+    } else if catalog.epg_url.starts_with("http") {
+        Some(("Guide de la playlist".into(), catalog.epg_url.clone()))
+    } else {
+        None
+    };
+    let mut list: Vec<(String, String)> = Vec::new();
+    let home = (!home.is_empty()).then(|| ("Mon guide".to_string(), home.to_string()));
+    if settings.epg_home_first {
+        list.extend(home);
+        list.extend(provider);
+    } else {
+        list.extend(provider);
+        list.extend(home);
     }
-    if profile.kind == "xtream" {
-        return Ok(xmltv_from(&profile.server, &profile.username, &profile.password)?);
+    list.dedup_by(|b, a| a.1 == b.1); // même adresse deux fois : une seule
+    if list.is_empty() {
+        return Err("Aucune adresse de guide : cette playlist n'en annonce pas. Renseigne une URL XMLTV dans Réglages → Guide des programmes".into());
     }
-    if let Some(p) = parse_m3u_link(profile.url.clone()) {
-        return xmltv_from(&p.server, &p.username, &p.password);
-    }
-    if catalog.epg_url.starts_with("http") {
-        return Ok(catalog.epg_url.clone());
-    }
-    Err("Aucune adresse de guide : cette playlist n'en annonce pas. Renseigne une URL XMLTV dans Réglages → Guide des programmes".into())
+    Ok(list)
 }
 
 fn xmltv_from(server: &str, user: &str, pass: &str) -> Result<String, String> {
@@ -1389,25 +1403,55 @@ pub async fn load_epg(app: AppHandle, st: St<'_>, force: bool) -> Result<epg::Ep
 
 async fn load_epg_inner(app: &AppHandle, st: &AppState, profile: &Profile, catalog: &Catalog) -> Result<epg::EpgStatus, String> {
     let settings = st.settings.lock().unwrap().clone();
-    let url = epg_url(profile, &settings, catalog)?;
-    let _ = app.emit("epg-progress", "Téléchargement du guide…".to_string());
-    let bytes = epg::fetch(&client(st), &url).await?;
+    let sources = epg_sources(profile, &settings, catalog)?;
+    let _ = app.emit("epg-progress", format!("Téléchargement du guide ({} source{})…", sources.len(), if sources.len() > 1 { "s" } else { "" }));
+    let http = client(st);
+    // toutes les sources en parallèle : une source en panne n'empêche pas les autres
+    let fetched = futures_util::future::join_all(sources.iter().map(|(_, u)| epg::fetch(&http, u))).await;
     let _ = app.emit("epg-progress", "Lecture du guide…".to_string());
-    // on ne garde que les chaînes du catalogue, et un passé limité sauf rattrapage
+
+    // on ne garde que les chaînes du catalogue, et un passé limité sauf rattrapage ;
+    // `by_name` rapproche par leur nom les chaînes dont l'identifiant ne correspond pas
     let mut needed: HashMap<String, i64> = HashMap::new();
+    let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
     for it in &catalog.live {
-        if it.epg.is_empty() {
-            continue;
-        }
         let past = if it.archive > 0 { it.archive.min(7) as i64 * 86400 } else { 3 * 3600 };
-        let e = needed.entry(it.epg.to_lowercase()).or_insert(0);
+        let key = it.epg_key();
+        let e = needed.entry(key.clone()).or_insert(0);
         *e = (*e).max(past);
+        let nn = epg::norm_name(&it.name);
+        if !nn.is_empty() {
+            let v = by_name.entry(nn).or_default();
+            if !v.contains(&key) {
+                v.push(key);
+            }
+        }
     }
+    let (needed, by_name) = (Arc::new(needed), Arc::new(by_name));
     let t = now();
-    let mut store_ = tauri::async_runtime::spawn_blocking(move || epg::parse(&bytes, &needed, t, 36 * 3600))
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut stores: Vec<epg::EpgStore> = Vec::new();
+    let mut infos: Vec<epg::SourceInfo> = Vec::new();
+    for ((label, _), res) in sources.iter().zip(fetched) {
+        match res {
+            Ok(bytes) => {
+                let (n, b) = (needed.clone(), by_name.clone());
+                let s = tauri::async_runtime::spawn_blocking(move || epg::parse(&bytes, &n, &b, t, 36 * 3600))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                infos.push(epg::SourceInfo { label: label.clone(), ok: true, channels: s.by_chan.len(), programmes: s.programmes, error: String::new() });
+                stores.push(s);
+            }
+            Err(e) => infos.push(epg::SourceInfo { label: label.clone(), ok: false, channels: 0, programmes: 0, error: e }),
+        }
+    }
+    if stores.is_empty() {
+        return Err(infos.iter().map(|i| format!("{} : {}", i.label, i.error)).collect::<Vec<_>>().join(" · "));
+    }
+    let mut store_ = epg::merge(stores);
+    store_.fetched_at = t;
     store_.profile_id = profile.id.clone();
+    store_.sources = infos;
+    store_.total_live = catalog.live.len();
     let status = store_.status();
     *st.epg.lock().unwrap() = Some(Arc::new(store_));
     Ok(status)
@@ -1422,14 +1466,14 @@ pub async fn get_guide(st: St<'_>, ids: Vec<String>, from: i64, to: i64) -> Resu
         (a.profile.clone(), a.catalog.clone())
     };
     let wanted: HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
-    let epg_of: HashMap<&str, &str> =
-        catalog.live.iter().filter(|i| wanted.contains(i.id.as_str())).map(|i| (i.id.as_str(), i.epg.as_str())).collect();
+    let epg_of: HashMap<&str, String> =
+        catalog.live.iter().filter(|i| wanted.contains(i.id.as_str())).map(|i| (i.id.as_str(), i.epg_key())).collect();
     let store_ = st.epg.lock().unwrap().clone();
     let mut out: HashMap<String, Vec<epg::Prog>> = HashMap::new();
     let mut missing: Vec<String> = Vec::new();
     for id in &ids {
-        let eid = epg_of.get(id.as_str()).copied().unwrap_or("");
-        let progs = store_.as_ref().filter(|s| s.profile_id == profile.id).and_then(|s| s.by_chan.get(&eid.to_lowercase()));
+        let key = epg_of.get(id.as_str()).cloned().unwrap_or_default();
+        let progs = store_.as_ref().filter(|s| s.profile_id == profile.id).and_then(|s| s.by_chan.get(&key));
         match progs {
             Some(v) => {
                 out.insert(id.clone(), v.iter().filter(|p| p.end > from && p.start < to).cloned().collect());
@@ -1489,9 +1533,7 @@ pub fn search_epg(st: St, query: String, limit: usize) -> Result<Vec<EpgHit>, St
     let mut by_epg: HashMap<String, &Item> = HashMap::new();
     for &i in &sel.idx {
         let it = &items[i];
-        if !it.epg.is_empty() {
-            by_epg.entry(it.epg.to_lowercase()).or_insert(it);
-        }
+        by_epg.entry(it.epg_key()).or_insert(it);
     }
     let terms: Vec<&str> = q.split_whitespace().collect();
     let t = now();
@@ -1716,22 +1758,44 @@ mod epg_url_tests {
     fn m3u(url: &str) -> Profile {
         Profile { kind: "m3u".into(), url: url.into(), ..Default::default() }
     }
+    fn urls(p: &Profile, s: &Settings, c: &Catalog) -> Vec<String> {
+        epg_sources(p, s, c).unwrap().into_iter().map(|(_, u)| u).collect()
+    }
 
     #[test]
-    fn guide_deduit_pour_une_playlist() {
+    fn sources_du_guide() {
         let s = Settings::default();
         let vide = Catalog::default();
         // lien get.php = compte Xtream → xmltv.php avec les mêmes identifiants
-        let u = epg_url(&m3u("http://srv.example:8080/get.php?username=u1&password=p1&type=m3u_plus"), &s, &vide).unwrap();
-        assert_eq!(u, "http://srv.example:8080/xmltv.php?username=u1&password=p1");
+        assert_eq!(
+            urls(&m3u("http://srv.example:8080/get.php?username=u1&password=p1&type=m3u_plus"), &s, &vide),
+            ["http://srv.example:8080/xmltv.php?username=u1&password=p1"]
+        );
         // sinon : adresse annoncée par la playlist
         let c = Catalog { epg_url: "http://g.example/epg.xml".into(), ..Default::default() };
-        assert_eq!(epg_url(&m3u("http://h/list.m3u"), &s, &c).unwrap(), "http://g.example/epg.xml");
+        assert_eq!(urls(&m3u("http://h/list.m3u"), &s, &c), ["http://g.example/epg.xml"]);
         // rien de connu : message clair
-        assert!(epg_url(&m3u("http://h/list.m3u"), &s, &vide).unwrap_err().contains("n'en annonce pas"));
-        // l'adresse saisie dans les réglages reste prioritaire
-        let s2 = Settings { xmltv_url: "http://moi/guide.xml".into(), ..Default::default() };
-        assert_eq!(epg_url(&m3u("http://h/list.m3u"), &s2, &c).unwrap(), "http://moi/guide.xml");
+        assert!(epg_sources(&m3u("http://h/list.m3u"), &s, &vide).unwrap_err().contains("n'en annonce pas"));
+        // ton guide seul quand la playlist n'en annonce pas
+        let home = Settings { xmltv_url: " http://moi/guide.xml ".into(), ..Default::default() };
+        assert_eq!(urls(&m3u("http://h/list.m3u"), &home, &vide), ["http://moi/guide.xml"]);
+    }
+
+    #[test]
+    fn fournisseur_et_mon_guide_ensemble() {
+        let xt = Profile { kind: "xtream".into(), server: "http://srv.example:80".into(), username: "u".into(), password: "p".into(), ..Default::default() };
+        let c = Catalog::default();
+        let mut s = Settings { xmltv_url: "http://moi/guide.xml".into(), ..Default::default() };
+        // par défaut : fournisseur d'abord, ton guide comble les trous
+        let l = epg_sources(&xt, &s, &c).unwrap();
+        assert_eq!(l.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["Fournisseur", "Mon guide"]);
+        assert!(l[0].1.contains("xmltv.php") && l[1].1 == "http://moi/guide.xml");
+        // option : ton guide d'abord
+        s.epg_home_first = true;
+        let l = epg_sources(&xt, &s, &c).unwrap();
+        assert_eq!(l.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["Mon guide", "Fournisseur"]);
+        // sans guide à toi : le fournisseur seul
+        assert_eq!(epg_sources(&xt, &Settings::default(), &c).unwrap().len(), 1);
     }
 }
 
