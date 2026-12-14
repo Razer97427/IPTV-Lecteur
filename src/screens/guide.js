@@ -6,6 +6,7 @@ import { ensureUnlocked } from "../dialogs.js";
 import { focusFirst } from "../focus.js";
 
 let guideCat = { id: "all", name: "Toutes les chaînes" }; // conservé entre deux ouvertures
+let searchMode = "chan"; // "chan" : on cherche une chaîne ; "prog" : on cherche un programme
 /** À appeler au changement de profil : les catégories ne sont plus les mêmes. */
 export function resetGuide() {
   guideCat = { id: "all", name: "Toutes les chaînes" };
@@ -35,11 +36,13 @@ export async function openGuide(app) {
   const x = (t) => Math.max(0, ((t - T0) / 60) * PPM);
 
   const st = { offset: 0, total: 0, loading: false };
+  let chanQuery = ""; // recherche de chaîne en cours (sur toutes les chaînes, quelle que soit la catégorie choisie)
 
   // ---------------------------------------------------------------- DOM
   const root = h("div", { class: "guide" });
   const catBtn = h("button", { class: "tool grow", onClick: pickCat }, h("span", { class: "tool-label" }, guideCat.name), icon("chevron", 16));
-  const searchIn = h("input", { class: "search", type: "search", placeholder: "Chercher un programme…", autocomplete: "off", spellcheck: "false" });
+  const searchIn = h("input", { class: "search", type: "search", autocomplete: "off", spellcheck: "false" });
+  const modeBtn = h("button", { class: "tool", title: "Chercher une chaîne ou un programme", onClick: () => setMode(searchMode === "chan" ? "prog" : "chan") });
   const reloadBtn = h("button", { class: "tool icon", title: "Recharger le guide", onClick: () => init(true) }, icon("refresh", 18));
   const status = h("div", { class: "g-status hidden" });
   const rows = h("div", { class: "g-rows" });
@@ -55,7 +58,7 @@ export async function openGuide(app) {
     h("div", { class: "g-top" },
       h("button", { class: "icon-btn", onClick: () => layer.close() }, icon("back", 24)),
       h("div", { class: "g-title" }, "Guide TV"),
-      h("div", { class: "g-tools" }, catBtn, h("div", { class: "search-wrap g-search" }, icon("search", 18), searchIn), reloadBtn)),
+      h("div", { class: "g-tools" }, catBtn, modeBtn, h("div", { class: "search-wrap g-search" }, icon("search", 18), searchIn), reloadBtn)),
     status, scroll, results);
   document.body.append(root);
   requestAnimationFrame(() => root.classList.add("open"));
@@ -92,38 +95,40 @@ export async function openGuide(app) {
     }
     unEpg();
     unEpg = () => {};
-    status.textContent = note;
-    status.classList.toggle("hidden", !note);
+    loadNote = note;
+    statusNote();
     await loadMore(true);
     scroll.scrollLeft = Math.max(0, x(nowS() - 25 * 60));
     focusFirst(root, ".g-prog.now, .g-chan");
   }
 
   async function loadMore(reset = false) {
-    if (st.loading) return;
+    if (st.loading) { if (reset) st.redo = true; return; } // un rechargement demandé pendant un chargement est rejoué ensuite
     st.loading = true;
     if (reset) { rows.replaceChildren(); st.offset = 0; st.total = 0; }
     moreBtn.disabled = true;
     try {
-      const page = await api.getItems({ kind: "live", cat: guideCat.id, offset: st.offset, limit: PAGE });
+      const page = await api.getItems({ kind: "live", cat: chanQuery ? "all" : guideCat.id, query: chanQuery, offset: st.offset, limit: PAGE });
       st.total = page.total;
       const guide = page.items.length ? await api.getGuide(page.items.map((i) => i.id), T0, T1).catch(() => ({})) : {};
       page.items.forEach((it, i) => rows.append(rowEl(it, st.offset + i, guide[it.id] || [])));
       st.offset += page.items.length;
-      if (!st.total && reset) rows.append(h("div", { class: "empty" }, h("p", null, guideCat.id === "fav" ? "Aucune chaîne en favoris." : "Aucune chaîne dans cette sélection.")));
+      if (!st.total && reset) rows.append(h("div", { class: "empty" }, h("p", null, chanQuery ? `Aucune chaîne ne correspond à « ${chanQuery} ».` : guideCat.id === "fav" ? "Aucune chaîne en favoris." : "Aucune chaîne dans cette sélection.")));
+      if (reset) { statusNote(); }
     } catch (e) {
       toast(errMsg(e));
     }
     moreBtn.disabled = false;
     moreBtn.classList.toggle("hidden", st.offset >= st.total);
     st.loading = false;
+    if (st.redo) { st.redo = false; loadMore(true); }
   }
 
   // ---------------------------------------------------------------- lignes
   function playChan(it, idx) {
     openPlayer({
       kind: "live", id: it.id, title: it.name, logo: it.logo, ext: it.ext,
-      ctx: idx >= 0 ? { kind: "live", cat: guideCat.id, query: "", sort: null, index: idx, total: st.total } : undefined,
+      ctx: idx >= 0 ? { kind: "live", cat: chanQuery ? "all" : guideCat.id, query: chanQuery, sort: null, index: idx, total: st.total } : undefined,
     });
   }
 
@@ -211,8 +216,30 @@ export async function openGuide(app) {
     const l = sheet({ title: "Guide — chaînes à afficher", content: h("div", null, filter, list) });
   }
 
-  // ---------------------------------------------------------------- recherche de programmes
-  const runSearch = debounce(async () => {
+  // ---------------------------------------------------------------- recherche (chaînes ou programmes)
+  // note affichée sous la barre : recherche de chaîne en cours (le message du chargement du guide reste prioritaire)
+  let loadNote = "";
+  function statusNote() {
+    if (chanQuery) {
+      status.textContent = st.total ? `${st.total} chaîne${st.total > 1 ? "s" : ""} pour « ${chanQuery} » (toutes catégories)` : "";
+      status.classList.toggle("hidden", !st.total);
+    } else {
+      status.textContent = loadNote;
+      status.classList.toggle("hidden", !loadNote);
+    }
+  }
+
+  function setMode(m) {
+    searchMode = m;
+    modeBtn.textContent = m === "chan" ? "Chaînes" : "Programmes";
+    searchIn.placeholder = m === "chan" ? "Chercher une chaîne…" : "Chercher un programme…";
+    results.classList.add("hidden");
+    scroll.classList.remove("hidden");
+    if (chanQuery) { chanQuery = ""; loadMore(true); }
+    (m === "chan" ? searchChannels : searchPrograms)();
+  }
+
+  async function searchPrograms() {
     const q = searchIn.value.trim();
     if (q.length < 2) { results.classList.add("hidden"); scroll.classList.remove("hidden"); return; }
     try {
@@ -232,8 +259,20 @@ export async function openGuide(app) {
       results.classList.remove("hidden");
       results.replaceChildren(h("div", { class: "empty" }, h("p", null, errMsg(e))));
     }
-  }, 350);
+  }
+
+  function searchChannels() {
+    const q = searchIn.value.trim();
+    results.classList.add("hidden");
+    scroll.classList.remove("hidden");
+    if (q === chanQuery) return;
+    chanQuery = q;
+    loadMore(true).then(() => { scroll.scrollLeft = Math.max(0, x(nowS() - 25 * 60)); });
+  }
+
+  const runSearch = debounce(() => (searchMode === "chan" ? searchChannels() : searchPrograms()), 350);
   searchIn.addEventListener("input", runSearch);
+  setMode(searchMode);
 
   init(false);
   return layer;
