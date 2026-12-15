@@ -1470,8 +1470,17 @@ async fn load_epg_inner(app: &AppHandle, st: &AppState, profile: &Profile, catal
     let sources = epg_sources(profile, &settings, catalog)?;
     let _ = app.emit("epg-progress", format!("Téléchargement du guide ({} source{})…", sources.len(), if sources.len() > 1 { "s" } else { "" }));
     let http = client(st);
+    // « Mon guide » est un site tiers, pas le serveur IPTV : l'option « certificats invalides » ne s'y applique pas.
+    let strict = if settings.accept_invalid_certs {
+        crate::build_client(&Settings { accept_invalid_certs: false, ..settings.clone() })
+    } else {
+        http.clone()
+    };
     // toutes les sources en parallèle : une source en panne n'empêche pas les autres
-    let fetched = futures_util::future::join_all(sources.iter().map(|(_, u)| epg::fetch(&http, u))).await;
+    let fetched = futures_util::future::join_all(
+        sources.iter().map(|(label, u)| epg::fetch(if label == "Mon guide" { &strict } else { &http }, u)),
+    )
+    .await;
     let _ = app.emit("epg-progress", "Lecture du guide…".to_string());
 
     // on ne garde que les chaînes du catalogue, et un passé limité sauf rattrapage ;

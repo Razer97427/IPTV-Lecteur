@@ -239,7 +239,7 @@ export function createSettings(app) {
 
       h("h2", { class: "sec" }, "Réseau"),
       h("div", { class: "card" },
-        toggle("Accepter les certificats invalides", "À n'activer que si ton serveur HTTPS a un certificat auto-signé.", "accept_invalid_certs")),
+        toggle("Accepter les certificats invalides", "Pour le serveur IPTV uniquement. À n'activer que si ton serveur HTTPS a un certificat auto-signé.", "accept_invalid_certs")),
 
       h("h2", { class: "sec" }, "Descriptions & affiches"),
       h("div", { class: "card" },
