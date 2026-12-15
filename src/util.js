@@ -20,6 +20,8 @@ export function h(tag, props, ...children) {
 }
 
 export const icons = {
+  copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
   home: '<path d="M3 11.5 12 4l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
   tv: '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4"/>',
   film: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/>',
@@ -177,3 +179,32 @@ export const debounce = (fn, ms) => {
     t = setTimeout(() => fn(...a), ms);
   };
 };
+
+/** Copie un texte dans le presse-papiers (avec repli pour les WebView qui refusent l'API moderne). */
+export async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.cssText = "position:fixed;top:-1000px;opacity:0";
+    document.body.append(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch { ok = false; }
+    ta.remove();
+    return ok;
+  }
+}
+
+/** Copie le lien direct d'un film ou d'un épisode. */
+export async function copyStreamLink(api, target) {
+  try {
+    const s = await api.resolveStream(target);
+    toast((await copyText(s.direct)) ? "Lien copié" : "Copie impossible sur cet appareil", 3000);
+  } catch (e) {
+    toast(errMsg(e), 4000);
+  }
+}

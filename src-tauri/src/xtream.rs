@@ -397,6 +397,8 @@ pub struct VodInfo {
     pub backdrop: String,
     pub cover: String,
     pub ext: String,
+    /// Résolution, codecs, débit… (absent si le serveur ne les donne pas).
+    pub tech: Option<crate::mediainfo::MediaTech>,
 }
 
 fn vs(v: &serde_json::Value, k: &str) -> String {
@@ -458,6 +460,7 @@ pub async fn vod_info(http: &Client, p: &Profile, id: &str) -> Result<VodInfo, S
         backdrop: first_str(&info, "backdrop_path"),
         cover: { let c = vs(&info, "movie_image"); if c.is_empty() { vs(&info, "cover_big") } else { c } },
         ext: vs(&md, "container_extension"),
+        tech: crate::mediainfo::from_ffprobe(&info),
     })
 }
 
@@ -470,6 +473,7 @@ pub struct Episode {
     pub plot: String,
     pub image: String,
     pub duration: String,
+    pub tech: Option<crate::mediainfo::MediaTech>,
 }
 
 #[derive(Serialize, Default)]
@@ -511,6 +515,7 @@ pub async fn series_info(http: &Client, p: &Profile, id: &str) -> Result<SeriesI
                     plot: { let p = pick(&ei, &["plot", "description", "overview"]); if p.is_empty() { pick(e, &["plot", "description"]) } else { p } },
                     image: vs(&ei, "movie_image"),
                     duration: vs(&ei, "duration"),
+                    tech: crate::mediainfo::from_ffprobe(&ei),
                 }
             })
             .collect();

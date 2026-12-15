@@ -1170,6 +1170,54 @@ pub async fn resolve_stream(
     })
 }
 
+/// Lit le début d'un film ou d'un épisode pour y trouver les réglages d'encodage x264 / x265.
+/// S'arrête dès que la signature est trouvée, au plus tard après 12 Mo ou 45 secondes.
+#[tauri::command]
+pub async fn probe_encoder(st: St<'_>, kind: String, id: String, ext: Option<String>) -> Result<crate::mediainfo::EncoderInfo, String> {
+    use futures_util::StreamExt;
+    const MAX: usize = 12 * 1024 * 1024;
+    if kind != "vod" && kind != "episode" {
+        return Err("Analyse possible pour les films et les épisodes uniquement".into());
+    }
+    let (url, _) = direct_url(&st, &kind, &id, ext.as_deref().unwrap_or(""), None)?;
+    let http = client(&st);
+    let work = async {
+        let resp = http
+            .get(&url)
+            .header(reqwest::header::RANGE, format!("bytes=0-{}", MAX - 1))
+            .send()
+            .await
+            .map_err(|e| format!("Serveur injoignable : {}", xtream::friendly(&e)))?;
+        if !resp.status().is_success() {
+            return Err(format!("Le serveur a répondu {}", resp.status()));
+        }
+        let mut buf: Vec<u8> = Vec::with_capacity(1024 * 1024);
+        let mut body = resp.bytes_stream();
+        let mut checked = 0usize;
+        while let Some(chunk) = body.next().await {
+            let chunk = chunk.map_err(|e| format!("Lecture interrompue : {}", xtream::friendly(&e)))?;
+            buf.extend_from_slice(&chunk);
+            // on cherche tous les ~256 Ko (la signature fait moins de 4 Ko : on garde un recouvrement)
+            if buf.len() - checked >= 256 * 1024 || buf.len() >= MAX {
+                if let Some(mut e) = crate::mediainfo::find_encoder(&buf) {
+                    e.bytes_read = buf.len() as u64;
+                    return Ok(e);
+                }
+                checked = buf.len().saturating_sub(8 * 1024);
+            }
+            if buf.len() >= MAX {
+                break;
+            }
+        }
+        let mut e = crate::mediainfo::find_encoder(&buf).unwrap_or_default();
+        e.bytes_read = buf.len() as u64;
+        Ok(e)
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(45), work)
+        .await
+        .map_err(|_| "Le serveur est trop lent : analyse abandonnée après 45 secondes".to_string())?
+}
+
 // ---------------------------------------------------------------- téléchargements
 
 #[tauri::command]

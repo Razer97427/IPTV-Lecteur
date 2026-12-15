@@ -2,6 +2,7 @@ mod commands;
 mod downloads;
 mod epg;
 mod m3u;
+mod mediainfo;
 mod models;
 mod provision;
 mod proxy;
@@ -130,6 +131,7 @@ pub fn run() {
             commands::get_history,
             commands::remove_history,
             commands::resolve_stream,
+            commands::probe_encoder,
             commands::start_download,
             commands::list_downloads,
             commands::pause_download,

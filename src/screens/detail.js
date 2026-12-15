@@ -1,6 +1,7 @@
 import { api } from "../api.js";
-import { h, icon, logo, toast, errMsg, fmtTime } from "../util.js";
-import { openLayer } from "../nav.js";
+import { h, icon, logo, toast, errMsg, fmtTime, copyStreamLink } from "../util.js";
+import { openLayer, sheet } from "../nav.js";
+import { qualitySection } from "../quality.js";
 import { focusFirst } from "../focus.js";
 import { openPlayer } from "../player.js";
 import { tmdbFor } from "../tmdb.js";
@@ -20,6 +21,7 @@ export async function openDetail(item, app) {
   const meta = h("div", { class: "meta" });
   const plot = h("p", { class: "plot" });
   const extra = h("div", { class: "extra" });
+  const qual = h("div");
   const showPlot = (t) => {
     const txt = (t || "").trim();
     plot.textContent = txt || "Aucune description fournie par le serveur pour ce titre.";
@@ -38,7 +40,7 @@ export async function openDetail(item, app) {
       h("div", { class: "detail-body" },
         h("div", { class: "d-head" }, h("div", { class: "d-poster" }, logo(item.logo, item.name, "pimg")),
           h("div", { class: "d-title" }, h("h2", null, item.name), meta)),
-        actions, plot, extra, episodes)),
+        actions, plot, extra, qual, episodes)),
     h("button", { class: "back-fab", onClick: () => layer.close() }, icon("back", 24))
   );
 
@@ -58,7 +60,8 @@ export async function openDetail(item, app) {
         toast("Téléchargement ajouté");
       } catch (e) { toast(errMsg(e), 4000); }
     } }, icon("download", 20));
-    actions.append(playBtn, dlBtn, favBtn);
+    const copyBtn = h("button", { class: "btn ghost sq", title: "Copier le lien", onClick: () => copyStreamLink(api, { kind: "vod", id: item.id, ext: info?.ext || item.ext }) }, icon("copy", 20));
+    actions.append(playBtn, dlBtn, copyBtn, favBtn);
     focusFirst(root, ".actions .btn");
     // Secours TMDB quand le fournisseur ne donne ni description ni fond.
     // Si le fournisseur a déjà tout, on interroge quand même TMDB / TVDB (clés de l'utilisateur) pour avoir le résumé en français.
@@ -81,9 +84,11 @@ export async function openDetail(item, app) {
         extra.replaceChildren(
           i.director ? h("p", null, h("b", null, "Réalisateur : "), i.director) : null,
           i.cast ? h("p", null, h("b", null, "Distribution : "), i.cast) : null);
-      }).catch((e) => { plot.textContent = "Description indisponible : " + errMsg(e); plot.classList.add("muted"); tmdbFill(true, !item.logo); });
+        qual.replaceChildren(qualitySection(i.tech, { kind: "vod", id: item.id, ext: i.ext || item.ext }));
+      }).catch((e) => { plot.textContent = "Description indisponible : " + errMsg(e); plot.classList.add("muted"); tmdbFill(true, !item.logo); qual.replaceChildren(qualitySection(null, { kind: "vod", id: item.id, ext: item.ext })); });
     } else {
       showPlot("");
+      qual.replaceChildren(qualitySection(null, { kind: "vod", id: item.id, ext: item.ext }));
       tmdbFill(true, !item.logo);
     }
     return;
@@ -128,14 +133,31 @@ export async function openDetail(item, app) {
     list.replaceChildren(...s.episodes.map((e) => {
       const label = `${item.name} · S${String(s.number).padStart(2, "0")}E${String(e.num).padStart(2, "0")}`;
       const p = prog.get(e.id);
-      const play = () => openPlayer({ kind: "episode", id: e.id, title: label + (e.title ? " — " + e.title : ""), logo: e.image || item.logo, ext: e.ext, seriesId: item.id, episodes: flat, epIndex: flat.findIndex((x) => x.id === e.id) });
+      const full = label + (e.title ? " — " + e.title : "");
+      const play = () => openPlayer({ kind: "episode", id: e.id, title: full, logo: e.image || item.logo, ext: e.ext, seriesId: item.id, episodes: flat, epIndex: flat.findIndex((x) => x.id === e.id) });
+      const download = async () => {
+        try { await api.startDownload({ kind: "episode", id: e.id, ext: e.ext, title: full, logo: e.image || item.logo }); toast("Téléchargement ajouté"); } catch (err) { toast(errMsg(err), 4000); }
+      };
+      const copy = () => copyStreamLink(api, { kind: "episode", id: e.id, ext: e.ext });
+      // fiche de l'épisode : résumé + qualité du fichier, avant de lancer la lecture
+      const showInfo = () => {
+        let layer;
+        const act = (fn) => () => { layer.close(); setTimeout(fn, 60); };
+        const body = h("div", { class: "ep-info" },
+          h("div", { class: "muted small" }, [e.duration, p ? "vu jusqu'à " + fmtTime(p.pos) : null].filter(Boolean).join(" · ")),
+          e.plot ? h("p", { class: "ep-plot" }, e.plot) : null,
+          qualitySection(e.tech, { kind: "episode", id: e.id, ext: e.ext }),
+          h("div", { class: "actions" },
+            h("button", { class: "btn big grow", onClick: act(play) }, icon("play", 20), p && p.pos > 5 ? ` Reprendre à ${fmtTime(p.pos)}` : " Lire"),
+            h("button", { class: "btn ghost sq", title: "Télécharger", onClick: download }, icon("download", 20)),
+            h("button", { class: "btn ghost sq", title: "Copier le lien", onClick: copy }, icon("copy", 20))));
+        layer = sheet({ title: `S${pad2(s.number)}E${pad2(e.num)}` + (e.title ? " · " + e.title : ""), content: body });
+      };
+      const btn = (name, title, fn) => h("button", { class: "icon-btn", title, onClick: (ev) => { ev.stopPropagation(); fn(); } }, icon(name, 20));
       return h("div", { class: "ep", tabindex: "0", onClick: play },
         h("div", { class: "ep-thumb" }, logo(e.image || item.logo, e.title, "wide"), p ? h("div", { class: "ep-prog" }, h("i", { style: { width: Math.min(100, (p.pos / p.dur) * 100) + "%" } })) : null),
         h("div", { class: "ep-main" }, h("div", { class: "ep-title" }, `${e.num}. ${e.title || "Épisode " + e.num}`), h("div", { class: "ep-sub" }, [e.duration, e.plot].filter(Boolean).join(" · "))),
-        h("button", { class: "icon-btn", onClick: async (ev) => {
-          ev.stopPropagation();
-          try { await api.startDownload({ kind: "episode", id: e.id, ext: e.ext, title: label + (e.title ? " — " + e.title : ""), logo: e.image || item.logo }); toast("Téléchargement ajouté"); } catch (err) { toast(errMsg(err), 4000); }
-        } }, icon("download", 20)));
+        btn("info", "Infos et qualité", showInfo), btn("copy", "Copier le lien", copy), btn("download", "Télécharger", download));
     }));
   };
   episodes.replaceChildren(chips, list);
