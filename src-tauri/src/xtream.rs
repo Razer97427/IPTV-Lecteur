@@ -136,7 +136,14 @@ pub fn friendly(e: &reqwest::Error) -> String {
     if e.is_timeout() {
         "délai dépassé".into()
     } else if e.is_connect() {
-        "serveur injoignable".into()
+        // détail de la cause (réseau local refusé par macOS, connexion refusée, hôte inatteignable…)
+        let mut cause = String::new();
+        let mut src = std::error::Error::source(e);
+        while let Some(x) = src {
+            cause = x.to_string();
+            src = x.source();
+        }
+        if cause.is_empty() { "serveur injoignable".into() } else { format!("serveur injoignable ({cause})") }
     } else {
         e.to_string()
     }
