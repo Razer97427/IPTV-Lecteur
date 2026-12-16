@@ -1,0 +1,56 @@
+name: Windows build
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag de la release (ex. v0.1.11)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      - name: Build (exe seul, sans installeur)
+        run: npx tauri build --no-bundle
+
+      - name: Renommer l'exécutable
+        shell: bash
+        run: cp src-tauri/target/release/iptv-app.exe IPTV-Lecteur.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: IPTV-Lecteur-windows
+          path: IPTV-Lecteur.exe
+
+      - name: Ajouter à la release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --generate-notes
+          gh release upload "$TAG" IPTV-Lecteur.exe --clobber
