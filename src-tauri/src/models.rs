@@ -61,6 +61,8 @@ pub struct Settings {
     pub buffer_mode: String,
     /// Moteur HLS : "auto" (recommandé : hls.js + bascule HLS natif si audio Dolby E-AC-3), "native", "hlsjs".
     pub hls_engine: String,
+    /// Lecteur vidéo (Android) : "auto" (navigateur puis lecteur Android si son/flux non pris en charge), "android", "webview".
+    pub player_backend: String,
     /// Cache mémoire local des segments dans le proxy (en Mo : 0, 32, 64, 128, 256).
     pub proxy_cache_mb: u32,
     /// Pré-chargement anticipé des segments HLS et mémorisation de la redirection Edge.
@@ -99,6 +101,7 @@ impl Default for Settings {
             live_preview: true,
             buffer_mode: "normal".into(),
             hls_engine: "auto".into(),
+            player_backend: "auto".into(),
             proxy_cache_mb: 64,
             hls_prefetch: true,
             reconnect_retries: 8,

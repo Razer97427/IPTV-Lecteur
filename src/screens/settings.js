@@ -4,6 +4,7 @@ import { openProvision } from "./provision.js";
 import { sheet } from "../nav.js";
 import { askConfirm, askPin, askText, ensureUnlocked } from "../dialogs.js";
 import { getVersion } from "@tauri-apps/api/app";
+import { nativeAvailable } from "../nativeplayer.js";
 import { lookup as lookupUpdate, download as downloadUpdate, notesEl } from "../update.js";
 
 const HOURS = [["Manuelle uniquement", 0], ["Toutes les heures", 1], ["Toutes les 6 heures", 6], ["Toutes les 12 heures", 12], ["Une fois par jour", 24], ["Tous les 3 jours", 72], ["Une fois par semaine", 168]];
@@ -198,6 +199,7 @@ export function createSettings(app) {
       h("h2", { class: "sec" }, "Lecture & stabilité des flux"),
       h("div", { class: "card" },
         select("Format des chaînes en direct", "HLS (m3u8) offre la meilleure réserve de cache ; MPEG-TS ouvre un flux continu direct.", "live_format", [["HLS (m3u8)", "m3u8"], ["MPEG-TS", "ts"]]),
+        nativeAvailable() ? select("Lecteur vidéo", "Automatique : lecteur du navigateur, puis lecteur Android si le son ou le flux n'est pas pris en charge (Dolby AC-3 / E-AC-3, MP2…). « Lecteur Android » utilise toujours les décodeurs de l'appareil (recommandé si des chaînes n'ont pas de son). « Navigateur » ne bascule jamais.", "player_backend", [["Automatique (recommandé)", "auto"], ["Lecteur Android (décodeurs de l'appareil)", "android"], ["Navigateur uniquement", "webview"]]) : null,
         select("Moteur HLS", "Automatique bascule tout seul sur le lecteur natif (macOS / Apple) ou MPEG-TS quand une chaîne utilise du son Dolby Digital Plus (E-AC-3, fréquent sur la TNT / DOM-TOM).", "hls_engine", [["Automatique (recommandé)", "auto"], ["Natif système (Dolby E-AC-3)", "native"], ["hls.js uniquement", "hlsjs"]]),
         select("Mémoire tampon (anti-coupure)", "Réserve de vidéo gardée d'avance pour absorber les micro-coupures et les serveurs qui envoient des blocs toutes les 10 s. Équilibré ou Élevé est recommandé si le flux coupe.", "buffer_mode", [["Court (~3 s · zapping rapide)", "low"], ["Équilibré (~12 s · recommandé)", "normal"], ["Élevé (~25 s · anti-coupure)", "high"], ["Maximum (~45 s · connexion difficile)", "max"]]),
         select("Cache mémoire local (proxy)", "Garde les derniers segments vidéo en mémoire vive pour éviter les téléchargements en double et fluidifier le flux.", "proxy_cache_mb", [["Désactivé", 0], ["32 Mo", 32], ["64 Mo (recommandé)", 64], ["128 Mo", 128], ["256 Mo", 256]], true),

@@ -551,3 +551,11 @@ body.kbd .g-prog:focus, body.kbd .g-chan:focus { outline: 3px solid #fff; outlin
 .q-foot { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
 .ep-info .ep-plot { margin: 6px 0 4px; color: #b6bbd2; font-size: 13.5px; }
 .ep-info .actions { margin-top: 14px; }
+
+#ver { position: fixed; right: 8px; bottom: calc(var(--sab) + 2px); z-index: 40; font-size: 9px; line-height: 1; color: #ffffff59; pointer-events: none; font-variant-numeric: tabular-nums; }
+
+/* lecteur Android natif : la vidéo est derrière la page, qui devient transparente pendant la lecture */
+html:has(body.native-play), body.native-play { background: transparent !important; }
+body.native-play > *:not(.player):not(.sheet-back):not(.dialog):not(#toast):not(#ver) { visibility: hidden; }
+.player.native { background: transparent; }
+.player.native video { visibility: hidden; }

@@ -89,25 +89,35 @@ export class VList {
 
   /** Navigation télécommande : déplace le focus d'un élément à l'autre, même hors du DOM virtualisé.
    *  Renvoie true si la touche est gérée ; false quand on sort de la liste (bord haut / gauche). */
-  step(active, dir) {
+  step(active, dir, n = 1) {
     let cur = -1;
     for (const [i, n] of this.nodes) if (n === active) { cur = i; break; }
     if (cur < 0) return false;
     const col = cur % this.cols;
     let j = cur;
-    if (dir === "down") j = cur + this.cols;
-    else if (dir === "up") j = cur - this.cols;
+    const row = Math.floor(cur / this.cols);
+    if (dir === "down") j = cur + this.cols * n;
+    else if (dir === "up") {
+      // sauts en arrière : on s'arrête sur la première ligne ; on ne sort de la liste que depuis la première ligne
+      if (row === 0) return false;
+      j = Math.max(col, cur - this.cols * n);
+    }
     else if (dir === "right") j = col < this.cols - 1 ? cur + 1 : -2;
     else if (dir === "left") j = col > 0 ? cur - 1 : -1;
     if (j === -2) return true; // bord droit : on reste
     if (j < 0) return false; // sort de la liste (barre d'outils, menu latéral)
     if (j >= this.total) {
-      // dernière ligne partielle : aller au tout dernier élément
-      if (dir === "down" && Math.floor(cur / this.cols) < Math.floor((this.total - 1) / this.cols)) j = this.total - 1;
+      // fin de liste (ou dernière ligne partielle) : aller au tout dernier élément
+      if (dir === "down" && cur < this.total - 1) j = this.total - 1;
       else return true;
     }
     this.focusIndex(j);
     return true;
+  }
+
+  /** Nombre de lignes visibles à la fois (pour les sauts de page). */
+  pageRows() {
+    return Math.max(1, Math.floor(this.el.clientHeight / this.rowSize) - 1);
   }
 
   focusIndex(j) {

@@ -19,3 +19,7 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+# Pont JavaScript du lecteur natif
+-keepclassmembers class com.iptvlecteur.app.NativePlayer {
+    @android.webkit.JavascriptInterface <methods>;
+}

@@ -2,6 +2,8 @@
 // dans la direction demandée. Fonctionne avec les calques (lecteur, fiches, feuilles).
 const FOCUSABLE = 'button:not([disabled]), [tabindex]:not([tabindex="-1"]), input:not([disabled]), select:not([disabled]), summary, a[href]';
 const ARROWS = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
+// touches de saut : PageUp / PageDown et CH+ / CH− de la télécommande font défiler d'une page
+const PAGES = { PageUp: "up", PageDown: "down", ChannelUp: "up", ChannelDown: "down" };
 
 const isText = (el) => el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !["range", "checkbox", "button"].includes(el.type)));
 const isRange = (el) => el && el.tagName === "INPUT" && el.type === "range";
@@ -25,7 +27,7 @@ function inViewport(r) {
   return r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
 }
 
-export function moveFocus(dir, root = scopeEl()) {
+export function moveFocus(dir, root = scopeEl(), n = 1, page = false) {
   const active = document.activeElement && root.contains(document.activeElement) ? document.activeElement : null;
   const all = [...root.querySelectorAll(FOCUSABLE)].filter((el) => el !== active && visible(el) && !el.closest(".hidden, [inert]"));
   if (!all.length) return false;
@@ -42,7 +44,7 @@ export function moveFocus(dir, root = scopeEl()) {
   }
   // liste virtualisée (chaînes, films, séries) : on navigue par index, les voisins ne sont pas tous dans le DOM
   const vl = active.closest?.(".vl")?._vl;
-  if (vl && vl.step(active, dir)) return true;
+  if (vl && vl.step(active, dir, page ? vl.pageRows() : n)) return true;
   const a = active.getBoundingClientRect();
   const cx = a.left + a.width / 2, cy = a.top + a.height / 2;
   let best = null, bestScore = Infinity;
@@ -77,12 +79,14 @@ export function focusFirst(root, selector) {
 }
 
 let hold = null; // OK maintenu sur un élément
+let rep = 0; // nombre de répétitions d'une flèche maintenue : le défilement accélère
 
 export function initFocus() {
   const setKbd = (on) => document.body.classList.toggle("kbd", on);
   window.addEventListener("pointerdown", () => setKbd(false), true);
   window.addEventListener("keydown", (e) => {
-    const dir = ARROWS[e.key];
+    const page = PAGES[e.key];
+    const dir = ARROWS[e.key] || page;
     const t = e.target;
     if (dir) {
       if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
@@ -92,7 +96,10 @@ export function initFocus() {
       // lecteur sans interface visible : c'est le lecteur qui interprète les flèches (zapping, avance)
       if (document.querySelector(".player:not(.ui), .player.epg-open")) return;
       setKbd(true);
-      if (moveFocus(dir)) e.preventDefault();
+      rep = e.repeat ? rep + 1 : 0;
+      // flèche maintenue : 1 ligne, puis 3, puis 6 par appui
+      const n = !e.repeat || dir === "left" || dir === "right" ? 1 : rep < 4 ? 1 : rep < 12 ? 3 : 6;
+      if (moveFocus(dir, undefined, n, Boolean(page))) e.preventDefault();
     } else if (e.key === "Enter" || e.key === " ") {
       setKbd(true);
       // les éléments non-boutons (cartes, lignes) se déclenchent aussi avec OK ; OK maintenu = appui long
@@ -114,6 +121,7 @@ export function initFocus() {
     } else if (e.key === "Tab") setKbd(true);
   }, true);
   window.addEventListener("keyup", (e) => {
+    if (ARROWS[e.key] || PAGES[e.key]) rep = 0;
     if ((e.key === "Enter" || e.key === " ") && hold) {
       const hd = hold;
       hold = null;

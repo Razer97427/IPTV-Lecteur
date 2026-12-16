@@ -1,4 +1,5 @@
 import Hls from "hls.js";
+import { nativeAvailable, attachNativeEngine } from "./nativeplayer.js";
 import mpegts from "mpegts.js";
 import { api } from "./api.js";
 import { h, icon, fmtTime, fmtClock, fmtDay, toast, errMsg } from "./util.js";
@@ -387,6 +388,8 @@ export async function openPlayer(o) {
   function destroyEngine() {
     if (state.hls) { try { state.hls.destroy(); } catch {} state.hls = null; }
     if (state.mp) { try { state.mp.destroy(); } catch {} state.mp = null; }
+    if (state.native) { state.native.release(); state.native = null; state.nativeAudio = []; }
+    clearTimeout(state.silentTimer);
     video.removeAttribute("src");
     video.load();
   }
@@ -452,6 +455,44 @@ export async function openPlayer(o) {
     attach(info);
   }
 
+  /** Lecteur Android natif (ExoPlayer) : décodeurs matériels de l'appareil (Dolby AC-3 / E-AC-3, MP2, HEVC…). */
+  function attachExo(info) {
+    destroyEngine();
+    state.engineName = "Lecteur Android";
+    state.native = attachNativeEngine(video, root, {
+      url: info.url,
+      format: info.format,
+      ua: cfg.user_agent || "",
+      resize: state.aspect,
+      onAudio: (list) => {
+        state.nativeAudio = list;
+        const sel = list.find((t) => t.sel);
+        state.engineName = "Lecteur Android" + (sel?.codec ? " · " + sel.codec : "");
+        updateStatsPill();
+      },
+      onError: (e) => {
+        if (state.dead) return;
+        state.nativeFailed = true;
+        const be = cfg.player_backend || "auto";
+        if (be !== "android") {
+          flash("Lecteur Android en échec → navigateur");
+          return attach(info);
+        }
+        if (!reconnect()) fail("Lecteur Android : " + (e.name || "erreur") + (e.msg ? " (" + e.msg + ")" : ""));
+      },
+    });
+    updateStatsPill();
+    showUi();
+  }
+
+  /** Bascule sur le lecteur Android quand le navigateur ne sait pas lire le son / le flux. Renvoie true si fait. */
+  function tryExo(info, why) {
+    if (state.nativeFailed || (cfg.player_backend || "auto") === "webview" || !nativeAvailable()) return false;
+    flash(why + " → lecteur Android");
+    attachExo(info);
+    return true;
+  }
+
   function attachNativeHls(info) {
     destroyEngine();
     state.engineName = "HLS natif";
@@ -464,6 +505,17 @@ export async function openPlayer(o) {
     const prof = getBufProfile();
     state.retries = 0;
     state.mediaRetries = 0;
+
+    const be = cfg.player_backend || "auto";
+    if (be === "android" && nativeAvailable()) return attachExo(info);
+    // navigateur : si l'image tourne mais qu'aucun son n'est décodé (Dolby…), on passe au lecteur Android
+    if (be === "auto" && nativeAvailable() && !state.nativeFailed) {
+      clearTimeout(state.silentTimer);
+      state.silentTimer = setTimeout(() => {
+        if (state.dead || state.native || video.paused || video.muted || video.currentTime < 1) return;
+        if (video.webkitAudioDecodedByteCount === 0) tryExo(info, "Son non décodé");
+      }, 6000);
+    }
 
     if (info.format === "hls") {
       const eng = state.hlsEngineOverride || cfg.hls_engine || "auto";
@@ -504,6 +556,7 @@ export async function openPlayer(o) {
           checkedSilentAudio = true;
           // Piste audio absente du remux MSE (ex. Dolby Digital Plus E-AC-3 ignoré par hls.js)
           if (hasVideoCodec && !hasAudioCodec && (!hls.audioTracks || hls.audioTracks.length === 0)) {
+            if (tryExo(info, "Audio Dolby")) return;
             if (canNativeHls) {
               flash("Audio Dolby détecté → HLS natif");
               attachNativeHls(info);
@@ -519,6 +572,7 @@ export async function openPlayer(o) {
           const reason = String(d?.reason || d?.error?.message || "");
           // hls.js rejette E-AC-3 (0x87) avec une erreur non fatale FRAG_PARSING_ERROR : on bascule immédiatement !
           if (!d.fatal && eng === "auto" && /Unsupported EC-3|Containerless ec-3/i.test(reason)) {
+            if (tryExo(info, "Audio Dolby E-AC-3")) return;
             if (canNativeHls) {
               flash("Audio Dolby E-AC-3 → HLS natif");
               return attachNativeHls(info);
@@ -531,6 +585,7 @@ export async function openPlayer(o) {
             }
           }
           if (!d.fatal) return;
+          if (d.type === Hls.ErrorTypes.MEDIA_ERROR && tryExo(info, "Erreur de lecture")) return;
           if (d.type === Hls.ErrorTypes.NETWORK_ERROR && (state.retries = (state.retries || 0) + 1) < 4) hls.startLoad();
           else if (d.type === Hls.ErrorTypes.MEDIA_ERROR && (state.mediaRetries = (state.mediaRetries || 0) + 1) < 3) hls.recoverMediaError();
           else if (eng === "auto" && canNativeHls && state.engineName !== "HLS natif") {
@@ -562,7 +617,7 @@ export async function openPlayer(o) {
         }
       );
       state.mp = mp;
-      mp.on(mpegts.Events.ERROR, (type, detail) => { if (!reconnect()) fallbackOrFail("Flux TS inaccessible (" + (detail || type) + ")"); });
+      mp.on(mpegts.Events.ERROR, (type, detail) => { if (type === mpegts.ErrorTypes.MEDIA_ERROR && tryExo(info, "Erreur de lecture")) return; if (!reconnect()) fallbackOrFail("Flux TS inaccessible (" + (detail || type) + ")"); });
       mp.attachMediaElement(video);
       mp.load();
       mp.play()?.catch?.(() => {});
@@ -597,6 +652,7 @@ export async function openPlayer(o) {
     state.triedAlt = false;
     state.fmtOverride = null;
     state.hlsEngineOverride = null;
+    state.nativeFailed = false;
     state.retry = 0;
     state.stallCount = 0;
     titleEl.textContent = it.name;
@@ -883,7 +939,10 @@ export async function openPlayer(o) {
     section("Format de l'image", [["Ajusté", 0], ["Remplir", 1], ["Étirer", 2]], state.aspect, (v) => {
       state.aspect = v;
       video.style.objectFit = ["contain", "cover", "fill"][v];
+      state.native?.setResize(v);
     });
+    if (state.native && state.nativeAudio?.length > 1)
+      section("Piste audio", state.nativeAudio.map((t, i) => [[t.label || t.lang || "Piste " + (i + 1), t.codec, t.ch > 0 ? t.ch + " canaux" : ""].filter(Boolean).join(" · "), i]), state.nativeAudio.findIndex((t) => t.sel), (v) => state.native?.selectAudio(v));
     if (state.hls && state.hls.audioTracks?.length > 1)
       section("Piste audio", state.hls.audioTracks.map((t, i) => [t.name || t.lang || "Piste " + (i + 1), i]), state.hls.audioTrack, (v) => (state.hls.audioTrack = v));
     if (state.hls && state.hls.subtitleTracks?.length)

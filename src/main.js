@@ -32,6 +32,12 @@ window.addEventListener("resize", applyLayout);
 applyLayout();
 initFocus();
 
+// numéro de version : toujours visible, en tout petit, en bas à droite (sous le lecteur et les fiches)
+import("@tauri-apps/api/app")
+  .then((m) => m.getVersion())
+  .then((v) => document.body.append(h("div", { id: "ver" }, "v" + v)))
+  .catch(() => {});
+
 const app = {
   profile: null,
   counts: null,
