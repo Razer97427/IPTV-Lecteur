@@ -1,6 +1,7 @@
 import { api, on } from "../api.js";
 import { h, icon, logo, fmtBytes, fmtClock, toast, errMsg } from "../util.js";
 import { openPlayer } from "../player.js";
+import { askConfirm } from "../dialogs.js";
 
 const STATE_LABEL = {
   queued: "En attente…",
@@ -41,7 +42,7 @@ export function createDownloads() {
     else if (active) btns.push(h("button", { class: "icon-btn", onClick: () => api.pauseDownload(r.id) }, icon(r.record ? "close" : "pause", 22)));
     else if (r.state === "paused" || r.state === "error") btns.push(h("button", { class: "icon-btn", onClick: () => api.resumeDownload(r.id) }, icon("refresh", 20)));
     btns.push(h("button", { class: "icon-btn", onClick: async () => {
-      if (!confirm(`Supprimer « ${r.title} » ?`)) return;
+      if (!(await askConfirm({ title: "Supprimer", label: `Supprimer « ${r.title} » ?`, ok: "Supprimer", danger: true }))) return;
       await api.removeDownload(r.id);
     } }, icon("trash", 20)));
 

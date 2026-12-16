@@ -97,7 +97,10 @@ export function createMini() {
       g.attachMedia(video);
     } else if (info.format === "ts") {
       if (!mpegts.getFeatureList().mseLivePlayback) return fail(my, "Aperçu non pris en charge ici");
-      const p = mpegts.createPlayer({ type: "mpegts", isLive: true, url: info.url }, { enableWorker: true, enableStashBuffer: false, liveBufferLatencyChasing: true, liveBufferLatencyMaxLatency: 5, liveBufferLatencyMinRemain: 0.8 });
+      const p = mpegts.createPlayer(
+        { type: "mpegts", isLive: true, url: info.url },
+        { enableWorker: true, enableStashBuffer: true, stashInitialSize: 384 * 1024, liveBufferLatencyChasing: true, liveBufferLatencyMaxLatency: 25, liveBufferLatencyMinRemain: 12 }
+      );
       mp = p;
       p.on(mpegts.Events.ERROR, () => retryOther(my, it, info, canRetry));
       p.attachMediaElement(video);

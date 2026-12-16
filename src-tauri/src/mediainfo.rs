@@ -197,6 +197,132 @@ pub fn find_encoder(buf: &[u8]) -> Option<EncoderInfo> {
     search(buf)
 }
 
+/// Inspecte les tables PAT / PMT des paquets MPEG-TS (188 octets) pour identifier les codecs vidéo et audio
+/// réellement présents dans le flux (ex. H.264 + Dolby Digital Plus E-AC-3 `0x87` sur la TNT / DOM-TOM).
+/// Renvoie `(video_codec, audio_codec, has_eac3_or_ac3)`.
+pub fn inspect_ts_codecs(buf: &[u8]) -> (String, String, bool) {
+    // Synchronise sur 0x47 répété tous les 188 octets
+    let mut start = None;
+    let limit = buf.len().saturating_sub(188 * 2);
+    for i in 0..limit.min(188 * 4) {
+        if buf[i] == 0x47 && buf[i + 188] == 0x47 && buf[i + 376] == 0x47 {
+            start = Some(i);
+            break;
+        }
+    }
+    let Some(s0) = start else {
+        return (String::new(), String::new(), false);
+    };
+
+    let mut pmt_pids: Vec<u16> = Vec::new();
+    let mut vcodec = String::new();
+    let mut acodec = String::new();
+    let mut dolby = false;
+
+    for pass in 0..2 {
+        let mut pos = s0;
+        while pos + 188 <= buf.len() {
+            let pkt = &buf[pos..pos + 188];
+            pos += 188;
+            if pkt[0] != 0x47 {
+                continue;
+            }
+            let pusi = (pkt[1] & 0x40) != 0;
+            let pid = (((pkt[1] & 0x1F) as u16) << 8) | (pkt[2] as u16);
+            let afc = (pkt[3] >> 4) & 0x03;
+            if afc == 0 || afc == 2 || !pusi {
+                continue;
+            }
+            let mut pay = 4usize;
+            if afc == 3 {
+                pay += 1 + (pkt[4] as usize);
+            }
+            if pay >= 188 {
+                continue;
+            }
+            let pointer = pkt[pay] as usize;
+            let sec_start = pay + 1 + pointer;
+            if sec_start + 8 >= 188 {
+                continue;
+            }
+            let sec = &pkt[sec_start..];
+            let table_id = sec[0];
+            let sec_len = (((sec[1] & 0x0F) as usize) << 8) | (sec[2] as usize);
+            let sec_end = (3 + sec_len).min(sec.len());
+
+            if pass == 0 && pid == 0x0000 && table_id == 0x00 && sec_end >= 12 {
+                // PAT : liste des programmes -> PMT PID
+                let mut i = 8usize;
+                while i + 4 <= sec_end - 4 {
+                    let prog_num = ((sec[i] as u16) << 8) | (sec[i + 1] as u16);
+                    let pmt_pid = (((sec[i + 2] & 0x1F) as u16) << 8) | (sec[i + 3] as u16);
+                    if prog_num != 0 && !pmt_pids.contains(&pmt_pid) {
+                        pmt_pids.push(pmt_pid);
+                    }
+                    i += 4;
+                }
+            } else if pass == 1 && table_id == 0x02 && pmt_pids.contains(&pid) && sec_end >= 16 {
+                // PMT : flux élémentaires
+                let prog_info_len = (((sec[10] & 0x0F) as usize) << 8) | (sec[11] as usize);
+                let mut i = 12 + prog_info_len;
+                while i + 5 <= sec_end.saturating_sub(4) {
+                    let stype = sec[i];
+                    let es_len = (((sec[i + 3] & 0x0F) as usize) << 8) | (sec[i + 4] as usize);
+                    let desc_end = (i + 5 + es_len).min(sec_end.saturating_sub(4));
+                    let descs = if i + 5 <= desc_end { &sec[i + 5..desc_end] } else { &[] };
+                    match stype {
+                        0x1B if vcodec.is_empty() => vcodec = "H.264".into(),
+                        0x24 if vcodec.is_empty() => vcodec = "HEVC (H.265)".into(),
+                        0x01 | 0x02 if vcodec.is_empty() => vcodec = "MPEG-2".into(),
+                        0x0F if acodec.is_empty() => acodec = "AAC".into(),
+                        0x11 if acodec.is_empty() => acodec = "AAC (LATM)".into(),
+                        0x03 | 0x04 if acodec.is_empty() => acodec = "MP2 / MP3".into(),
+                        0x81 => {
+                            acodec = "Dolby AC-3".into();
+                            dolby = true;
+                        }
+                        0x87 | 0xC2 => {
+                            acodec = "Dolby Digital Plus (E-AC-3)".into();
+                            dolby = true;
+                        }
+                        0x06 => {
+                            // DVB PES privé : regarde les descripteurs DVB
+                            let mut d = 0usize;
+                            while d + 2 <= descs.len() {
+                                let tag = descs[d];
+                                let dlen = descs[d + 1] as usize;
+                                match tag {
+                                    0x7A => {
+                                        acodec = "Dolby Digital Plus (E-AC-3)".into();
+                                        dolby = true;
+                                    }
+                                    0x6A if acodec.is_empty() => {
+                                        acodec = "Dolby AC-3".into();
+                                        dolby = true;
+                                    }
+                                    0x7B if acodec.is_empty() => acodec = "DTS".into(),
+                                    0x7C if acodec.is_empty() => acodec = "AAC".into(),
+                                    _ => {}
+                                }
+                                d += 2 + dlen;
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 5 + es_len;
+                }
+                if !vcodec.is_empty() || !acodec.is_empty() {
+                    return (vcodec, acodec, dolby);
+                }
+            }
+        }
+        if pmt_pids.is_empty() {
+            break;
+        }
+    }
+    (vcodec, acodec, dolby)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,5 +391,37 @@ mod tests {
         assert!(!brut.options.iter().any(|(k, _)| k == "rc_lookahead"), "le test doit vraiment couper la chaîne");
         let e = find_encoder(&ts).unwrap();
         assert!(e.options.iter().any(|(k, v)| k == "rc_lookahead" && v == "40"));
+    }
+
+    #[test]
+    fn detection_codecs_mpegts_eac3() {
+        // Construit 3 paquets TS de 188 octets : PAT (PID 0 -> PMT 0x0100), PMT (H.264 0x1B + E-AC-3 0x87), bourrage
+        let mut pat = vec![0x47, 0x40, 0x00, 0x10, 0x00];
+        // table_id=0x00, section_length=13, tsid=1, ver/cur=0xC1, sec=0, last=0, prog=1 -> pmt_pid=0x0100, crc=0..0
+        pat.extend_from_slice(&[0x00, 0xB0, 0x0D, 0x00, 0x01, 0xC1, 0x00, 0x00, 0x00, 0x01, 0xE1, 0x00, 0, 0, 0, 0]);
+        pat.resize(188, 0xFF);
+
+        let mut pmt = vec![0x47, 0x41, 0x00, 0x10, 0x00];
+        // table_id=0x02, section_length=23 (9 header + 5 video + 5 audio + 4 crc)
+        pmt.extend_from_slice(&[
+            0x02, 0xB0, 0x17, 0x00, 0x01, 0xC1, 0x00, 0x00, 0xE1, 0x01, 0xF0, 0x00,
+            0x1B, 0xE1, 0x01, 0xF0, 0x00, // H.264
+            0x87, 0xE1, 0x02, 0xF0, 0x00, // E-AC-3 (ATSC / HLS Apple, comme Antenne Réunion)
+            0, 0, 0, 0,
+        ]);
+        pmt.resize(188, 0xFF);
+
+        let mut pad = vec![0x47, 0x1F, 0xFF, 0x10];
+        pad.resize(188, 0xFF);
+
+        let mut ts = Vec::new();
+        ts.extend_from_slice(&pat);
+        ts.extend_from_slice(&pmt);
+        ts.extend_from_slice(&pad);
+
+        let (v, a, dolby) = inspect_ts_codecs(&ts);
+        assert_eq!(v, "H.264");
+        assert_eq!(a, "Dolby Digital Plus (E-AC-3)");
+        assert!(dolby);
     }
 }

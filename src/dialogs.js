@@ -71,6 +71,26 @@ export async function ensureUnlocked(api, toast, label = "Saisis ton code PIN") 
   return !!ok;
 }
 
+/** Boîte de confirmation modale → Promise<boolean> (remplace window.confirm, muet dans WKWebView sur macOS). */
+export function askConfirm({ title = "Confirmation", label = "", ok = "Confirmer", cancel = "Annuler", danger = false } = {}) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      resolve(v);
+      layer.close();
+    };
+    const okBtn = h("button", { class: "btn" + (danger ? " danger" : ""), onClick: () => finish(true) }, ok);
+    const cancelBtn = h("button", { class: "btn ghost", onClick: () => finish(false) }, cancel);
+    const body = h("div", { class: "ask" },
+      label ? h("p", { class: "muted" }, label) : null,
+      h("div", { class: "row wrap" }, okBtn, cancelBtn));
+    const layer = sheet({ title, content: body, onClose: () => { if (!done) { done = true; resolve(false); } } });
+    setTimeout(() => (document.body.classList.contains("kbd") ? cancelBtn : okBtn).focus({ preventScroll: true }), 100);
+  });
+}
+
 /** Menu d'actions simple : liste de [libellé, fonction, {danger}]. */
 export function actionSheet(title, actions) {
   const body = h("div", { class: "catlist" },

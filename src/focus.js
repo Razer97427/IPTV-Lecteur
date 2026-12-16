@@ -8,6 +8,8 @@ const isRange = (el) => el && el.tagName === "INPUT" && el.type === "range";
 
 /** Zone dans laquelle le focus est confiné : le calque le plus haut ouvert. */
 function scopeEl() {
+  const sheets = document.querySelectorAll(".sheet-back");
+  if (sheets.length) return sheets[sheets.length - 1];
   const layers = [...document.body.children].filter((e) => e.matches?.(".player, .sheet-back, .detail, .overlay, .dialog, .guide, .gsearch"));
   return layers[layers.length - 1] || document.getElementById("app");
 }

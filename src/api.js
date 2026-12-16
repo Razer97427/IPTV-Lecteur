@@ -68,6 +68,7 @@ export const api = {
   getHistory: (limit = 30) => invoke("get_history", { limit }),
   removeHistory: (kind, id) => invoke("remove_history", { kind, id }),
   resolveStream: ({ kind, id, ext = null, format = null }) => invoke("resolve_stream", { kind, id, ext, format }),
+  checkStream: ({ kind, id, ext = null, format = null }) => invoke("check_stream", { kind, id, ext, format }),
   probeEncoder: ({ kind, id, ext = null }) => invoke("probe_encoder", { kind, id, ext }),
   startDownload: ({ kind, id, ext = null, title, logo = "" }) => invoke("start_download", { kind, id, ext, title, logo }),
   listDownloads: () => invoke("list_downloads"),

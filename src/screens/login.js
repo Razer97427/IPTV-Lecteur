@@ -1,6 +1,7 @@
 import logoUrl from "../logo.png";
 import { api } from "../api.js";
 import { h, icon, toast, errMsg, debounce } from "../util.js";
+import { askConfirm } from "../dialogs.js";
 import { openProvision } from "./provision.js";
 
 const hostOf = (p) => {
@@ -37,10 +38,14 @@ export async function renderLogin(root, ctx) {
             h("button", { class: "icon-btn", onClick: (e) => { e.stopPropagation(); form(p); } }, icon("settings", 18)),
             h("button", { class: "icon-btn", onClick: async (e) => {
               e.stopPropagation();
-              if (!confirm(`Supprimer le profil « ${p.name} » ?`)) return;
-              await api.deleteProfile(p.id);
-              profiles.splice(profiles.indexOf(p), 1);
-              list();
+              if (!(await askConfirm({ title: "Supprimer le profil", label: `Supprimer le profil « ${p.name} » ?`, ok: "Supprimer", danger: true }))) return;
+              try {
+                await api.deleteProfile(p.id);
+                profiles.splice(profiles.indexOf(p), 1);
+                list();
+              } catch (err) {
+                toast(errMsg(err));
+              }
             } }, icon("trash", 18))
           )
         );

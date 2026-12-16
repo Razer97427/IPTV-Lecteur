@@ -2,7 +2,7 @@ import { api, on } from "../api.js";
 import { h, expiryInfo, toast, errMsg } from "../util.js";
 import { openProvision } from "./provision.js";
 import { sheet } from "../nav.js";
-import { askPin, askText, ensureUnlocked } from "../dialogs.js";
+import { askConfirm, askPin, askText, ensureUnlocked } from "../dialogs.js";
 import { getVersion } from "@tauri-apps/api/app";
 import { lookup as lookupUpdate, download as downloadUpdate, notesEl } from "../update.js";
 
@@ -195,10 +195,18 @@ export function createSettings(app) {
         select("Écran de démarrage", "Onglet affiché après la connexion.", "start_tab", TABS),
         toggle("Connexion automatique au lancement", "Rouvre directement le dernier profil.", "auto_connect")),
 
-      h("h2", { class: "sec" }, "Lecture"),
+      h("h2", { class: "sec" }, "Lecture & stabilité des flux"),
       h("div", { class: "card" },
-        select("Format des chaînes en direct", "HLS est plus compatible ; TS démarre parfois plus vite.", "live_format", [["HLS (m3u8)", "m3u8"], ["MPEG-TS", "ts"]]),
-        toggle("Reconnexion automatique", "Relance le flux (jusqu'à 5 essais) quand il coupe ou se fige.", "auto_reconnect"),
+        select("Format des chaînes en direct", "HLS (m3u8) offre la meilleure réserve de cache ; MPEG-TS ouvre un flux continu direct.", "live_format", [["HLS (m3u8)", "m3u8"], ["MPEG-TS", "ts"]]),
+        select("Moteur HLS", "Automatique bascule tout seul sur le lecteur natif (macOS / Apple) ou MPEG-TS quand une chaîne utilise du son Dolby Digital Plus (E-AC-3, fréquent sur la TNT / DOM-TOM).", "hls_engine", [["Automatique (recommandé)", "auto"], ["Natif système (Dolby E-AC-3)", "native"], ["hls.js uniquement", "hlsjs"]]),
+        select("Mémoire tampon (anti-coupure)", "Réserve de vidéo gardée d'avance pour absorber les micro-coupures et les serveurs qui envoient des blocs toutes les 10 s. Équilibré ou Élevé est recommandé si le flux coupe.", "buffer_mode", [["Court (~3 s · zapping rapide)", "low"], ["Équilibré (~12 s · recommandé)", "normal"], ["Élevé (~25 s · anti-coupure)", "high"], ["Maximum (~45 s · connexion difficile)", "max"]]),
+        select("Cache mémoire local (proxy)", "Garde les derniers segments vidéo en mémoire vive pour éviter les téléchargements en double et fluidifier le flux.", "proxy_cache_mb", [["Désactivé", 0], ["32 Mo", 32], ["64 Mo (recommandé)", 64], ["128 Mo", 128], ["256 Mo", 256]], true),
+        toggle("Pré-chargement anticipé HLS", "Télécharge d'avance le prochain segment en arrière-plan et mémorise le serveur Edge pour accélérer la playlist.", "hls_prefetch"),
+        toggle("Reconnexion automatique", "Relance automatiquement la lecture quand le flux coupe ou se fige.", "auto_reconnect"),
+        select("Tentatives de reconnexion", "Nombre d'essais automatiques avant d'afficher une erreur.", "reconnect_retries", [["3 essais", 3], ["5 essais", 5], ["8 essais (recommandé)", 8], ["15 essais", 15], ["Continu (toujours reprendre)", 0]], true),
+        select("Détection de flux figé", "Délai sans image ni avancement avant de relancer automatiquement le flux.", "stall_timeout_sec", [["10 secondes", 10], ["15 secondes (recommandé)", 15], ["25 secondes", 25], ["40 secondes", 40]], true),
+        toggle("Bascule de secours HLS ↔ MPEG-TS", "Si un format échoue ou coupe plusieurs fois d'affilée, essaie automatiquement l'autre format.", "auto_fallback_format"),
+        toggle("Afficher l'état du tampon dans le lecteur", "Affiche en direct la réserve de cache (en secondes) et le moteur utilisé en bas du lecteur.", "show_stream_stats"),
         toggle("Épisode suivant automatique", "À la fin d'un épisode, enchaîne le suivant après un décompte de 8 secondes.", "auto_next"),
         h("div", { class: "set-row col" }, h("div", { class: "set-label" }, "User-Agent"), h("div", { class: "set-desc" }, "Certains fournisseurs n'acceptent que certains lecteurs (VLC par défaut)."), ua)),
 
@@ -266,11 +274,11 @@ export function createSettings(app) {
           h("div", { class: "set-label" }, "Nettoyage"),
           btnRow(
             btn("Effacer l'historique de lecture", async () => {
-              if (!confirm("Effacer l'historique de lecture et les chaînes récentes ?")) return;
+              if (!(await askConfirm({ title: "Effacer l'historique", label: "Effacer l'historique de lecture et les chaînes récentes ?", ok: "Effacer", danger: true }))) return;
               await api.clearHistory(); toast("Historique effacé", 1500); app.settingsChanged && app.settingsChanged();
             }),
             btn("Vider le cache du catalogue", async () => {
-              if (!confirm("Vider le cache et retélécharger le catalogue ?")) return;
+              if (!(await askConfirm({ title: "Vider le cache", label: "Vider le cache et retélécharger le catalogue ?", ok: "Vider et actualiser", danger: true }))) return;
               await api.clearCatalogCache(); app.reload(true);
             })))),
 

@@ -57,6 +57,22 @@ pub struct Settings {
     pub check_updates: bool,
     /// Aperçu vidéo (muet) de la chaîne sélectionnée dans le panneau de droite, sur grand écran / TV.
     pub live_preview: bool,
+    /// Mémoire tampon de lecture : "low" (~3 s), "normal" (~12 s), "high" (~25 s), "max" (~45 s).
+    pub buffer_mode: String,
+    /// Moteur HLS : "auto" (recommandé : hls.js + bascule HLS natif si audio Dolby E-AC-3), "native", "hlsjs".
+    pub hls_engine: String,
+    /// Cache mémoire local des segments dans le proxy (en Mo : 0, 32, 64, 128, 256).
+    pub proxy_cache_mb: u32,
+    /// Pré-chargement anticipé des segments HLS et mémorisation de la redirection Edge.
+    pub hls_prefetch: bool,
+    /// Nombre d'essais de reconnexion automatique (0 = continu / infini).
+    pub reconnect_retries: u32,
+    /// Délai sans avancement avant détection de flux figé, en secondes (10 à 60).
+    pub stall_timeout_sec: u32,
+    /// Basculer automatiquement HLS <-> MPEG-TS en secours quand le flux échoue.
+    pub auto_fallback_format: bool,
+    /// Afficher en direct la réserve de tampon et le moteur actif dans le lecteur.
+    pub show_stream_stats: bool,
 }
 
 impl Default for Settings {
@@ -81,6 +97,14 @@ impl Default for Settings {
             epg_home_first: false,
             check_updates: true,
             live_preview: true,
+            buffer_mode: "normal".into(),
+            hls_engine: "auto".into(),
+            proxy_cache_mb: 64,
+            hls_prefetch: true,
+            reconnect_retries: 8,
+            stall_timeout_sec: 15,
+            auto_fallback_format: true,
+            show_stream_stats: false,
         }
     }
 }

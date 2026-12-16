@@ -43,6 +43,8 @@ fn wanted_ext() -> Option<&'static str> {
         Some(".apk")
     } else if cfg!(windows) {
         Some(".exe")
+    } else if cfg!(target_os = "macos") {
+        Some(".dmg")
     } else {
         None
     }

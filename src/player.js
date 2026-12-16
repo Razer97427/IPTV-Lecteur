@@ -19,10 +19,41 @@ export async function openPlayer(o) {
   window.dispatchEvent(new Event("player-open")); // les aperçus vidéo libèrent leur connexion
   if (current) current.destroy();
   const isLive = o.kind === "live" && !o.catchup; // un replay (rattrapage) se comporte comme un film
-  let cfg = { auto_next: true, auto_reconnect: true };
+  let cfg = {
+    auto_next: true,
+    auto_reconnect: true,
+    buffer_mode: "normal",
+    hls_engine: "auto",
+    reconnect_retries: 8,
+    stall_timeout_sec: 15,
+    auto_fallback_format: true,
+    show_stream_stats: false,
+  };
+  const BUFFER_PROFILES = {
+    low: {
+      hlsMax: 16, hlsMaxMax: 32, hlsBack: 10, hlsLiveSync: 2, hlsLiveMax: 6,
+      tsStash: 256 * 1024, tsChase: true, tsMaxLat: 15, tsMinRem: 5, cushion: 1.0,
+    },
+    normal: {
+      hlsMax: 40, hlsMaxMax: 75, hlsBack: 20, hlsLiveSync: 3, hlsLiveMax: 9,
+      tsStash: 512 * 1024, tsChase: true, tsMaxLat: 28, tsMinRem: 14, cushion: 2.5,
+    },
+    high: {
+      hlsMax: 70, hlsMaxMax: 120, hlsBack: 30, hlsLiveSync: 4, hlsLiveMax: 13,
+      tsStash: 1024 * 1024, tsChase: true, tsMaxLat: 48, tsMinRem: 24, cushion: 4.5,
+    },
+    max: {
+      hlsMax: 110, hlsMaxMax: 180, hlsBack: 30, hlsLiveSync: 5, hlsLiveMax: 18,
+      tsStash: 2048 * 1024, tsChase: false, tsMaxLat: 75, tsMinRem: 35, cushion: 7.0,
+    },
+  };
+  const getBufProfile = () => BUFFER_PROFILES[cfg.buffer_mode] || BUFFER_PROFILES.normal;
+
   const state = {
     o: { ...o },
     fmtOverride: null,
+    hlsEngineOverride: null,
+    engineName: "",
     triedAlt: false,
     hls: null,
     mp: null,
@@ -30,6 +61,10 @@ export async function openPlayer(o) {
     epgTimer: 0,
     uiTimer: 0,
     sleepTimer: 0,
+    statsTimer: 0,
+    cushionTimer: 0,
+    stallCount: 0,
+    checkingStream: false,
     wake: null,
     seeking: false,
     aspect: 0,
@@ -53,6 +88,8 @@ export async function openPlayer(o) {
   // ---------------------------------------------------------------- DOM
   const video = h("video", { playsinline: true, "webkit-playsinline": true, preload: "auto" });
   video.autoplay = true;
+  const canNativeHls = Boolean(video.canPlayType("application/vnd.apple.mpegurl") || video.canPlayType("audio/mpegurl"));
+  const statsEl = h("div", { class: "p-stats hidden" });
   const titleEl = h("div", { class: "p-title" });
   const subEl = h("div", { class: "p-sub" });
   const epgBar = h("div", { class: "p-epgbar" }, h("i"));
@@ -101,8 +138,8 @@ export async function openPlayer(o) {
       "div",
       { class: "p-bottom" },
       isLive
-        ? h("div", { class: "p-livebadge" }, h("i"), "EN DIRECT")
-        : h("div", { class: "p-seekrow" }, timeEl, seek, durEl),
+        ? h("div", { class: "row" }, h("div", { class: "p-livebadge" }, h("i"), "EN DIRECT"), statsEl)
+        : h("div", { class: "p-seekrow" }, timeEl, seek, durEl, statsEl),
       h("div", { class: "p-actions" }, epChips, liveChips, btn("full", () => toggleFullscreen(), 22))
     )
   );
@@ -158,7 +195,7 @@ export async function openPlayer(o) {
   // tap simple = afficher/masquer ; double tap sur les côtés = ±10 s
   let lastTap = 0;
   root.addEventListener("click", (e) => {
-    if (e.target.closest("button, input, .p-top, .p-bottom, .p-center")) return;
+    if (e.target.closest("button, input, .p-top, .p-bottom, .p-center, .sheet-back")) return;
     const now = Date.now();
     const side = e.target.closest(".p-zone");
     if (now - lastTap < 320 && side && !isLive) {
@@ -228,14 +265,57 @@ export async function openPlayer(o) {
   // état vidéo
   video.addEventListener("play", () => playBtn.replaceChildren(icon("pause", 34)));
   video.addEventListener("pause", () => { playBtn.replaceChildren(icon("play", 34)); root.classList.add("ui"); });
-  video.addEventListener("waiting", () => { spinner.classList.add("on"); clearTimeout(state.okTimer); });
+  function bufferedAhead() {
+    try {
+      const t = video.currentTime;
+      const b = video.buffered;
+      for (let i = 0; i < b.length; i++) {
+        if (b.start(i) <= t + 0.5 && b.end(i) >= t) return Math.max(0, b.end(i) - t);
+      }
+    } catch {}
+    return 0;
+  }
+
+  function updateStatsPill() {
+    if (!cfg.show_stream_stats || state.dead) {
+      statsEl.classList.add("hidden");
+      return;
+    }
+    const ahead = bufferedAhead();
+    const cls = ahead >= 6 ? "ok" : ahead >= 2 ? "warn" : "bad";
+    const retryTxt = state.retry > 0 ? ` · ↻${state.retry}` : "";
+    statsEl.className = "p-stats " + cls;
+    statsEl.replaceChildren(
+      h("i"),
+      `Tampon ${ahead.toFixed(1)} s${state.engineName ? " · " + state.engineName : ""}${retryTxt}`
+    );
+  }
+
+  video.addEventListener("waiting", () => {
+    spinner.classList.add("on");
+    clearTimeout(state.okTimer);
+    if (state.seeking || state.dead || state.checkingStream) return;
+    state.stallCount++;
+    const cushion = getBufProfile().cushion;
+    // Si le flux micro-coupe plusieurs fois, on attend de reconstituer une réserve de tampon avant de relancer
+    if (state.stallCount >= 2 && cushion >= 2.0 && !state.cushionTimer) {
+      const t0 = Date.now();
+      state.cushionTimer = setInterval(() => {
+        if (state.dead || video.paused === false && bufferedAhead() >= cushion || Date.now() - t0 > 6500) {
+          clearInterval(state.cushionTimer);
+          state.cushionTimer = 0;
+          if (!state.dead && video.paused) video.play().catch(() => {});
+        }
+      }, 250);
+    }
+  });
   video.addEventListener("playing", () => {
     spinner.classList.remove("on");
     errBox.classList.add("hidden");
     showUi();
-    // une lecture stable pendant 15 s remet le compteur de reconnexions à zéro
+    // une lecture stable pendant 15 s remet les compteurs de reconnexions et de micro-coupures à zéro
     clearTimeout(state.okTimer);
-    state.okTimer = setTimeout(() => (state.retry = 0), 15000);
+    state.okTimer = setTimeout(() => { state.retry = 0; state.stallCount = 0; }, 15000);
   });
   video.addEventListener("canplay", () => spinner.classList.remove("on"));
   video.addEventListener("timeupdate", () => {
@@ -258,35 +338,50 @@ export async function openPlayer(o) {
     close();
   });
   video.addEventListener("error", () => {
+    if (state.dead || state.checkingStream || video.error?.code === 1) return;
     // Pour les flux gérés par hls.js/mpegts.js, les erreurs fatales passent par leurs propres handlers.
     if (!state.hls && !state.mp && video.getAttribute("src")) {
       // format non pris en charge = définitif : inutile de réessayer
-      if (video.error?.code === 4 || !reconnect()) fail(mediaErrorText(video.error));
+      if (video.error?.code === 4 || !reconnect()) fallbackOrFail(mediaErrorText(video.error));
     }
   });
 
-  /** Reconnexion automatique (jusqu'à 5 essais espacés) quand le flux coupe. */
+  /** Reconnexion automatique (paramétrable, ou continue si reconnect_retries === 0) quand le flux coupe. */
   function reconnect() {
-    if (state.dead || !cfg.auto_reconnect || state.o.localId || state.retry >= 5) return false;
+    if (state.dead || state.checkingStream || !cfg.auto_reconnect || state.o.localId) return false;
+    const maxRetries = cfg.reconnect_retries === 0 ? 9999 : (Number(cfg.reconnect_retries) || 8);
+    if (state.retry >= maxRetries) return false;
     state.retry++;
-    const wait = Math.min(8000, 1200 * state.retry);
+    // Après 3 échecs d'affilée sur un format en direct, essaie l'autre format (HLS <-> TS) si autorisé
+    if (isLive && cfg.auto_fallback_format !== false && !state.triedAlt && state.retry === 3) {
+      state.triedAlt = true;
+      state.fmtOverride = state.info?.format === "hls" ? "ts" : "m3u8";
+      flash("Bascule de secours (" + (state.fmtOverride === "ts" ? "MPEG-TS" : "HLS") + ")…");
+      clearTimeout(state.retryTimer);
+      state.retryTimer = setTimeout(() => { if (!state.dead) start(); }, 900);
+      return true;
+    }
+    const wait = Math.min(8000, 1100 * Math.min(state.retry, 7));
+    const maxLabel = cfg.reconnect_retries === 0 ? "∞" : maxRetries;
     spinner.classList.add("on");
-    flash(`Reconnexion… (${state.retry}/5)`);
+    flash(`Reconnexion… (${state.retry}/${maxLabel})`);
     if (!isLive && isFinite(video.currentTime) && video.currentTime > 3) state.o.startAt = video.currentTime;
     clearTimeout(state.retryTimer);
     state.retryTimer = setTimeout(() => { if (!state.dead) start(); }, wait);
     return true;
   }
-  // flux figé (ni image ni erreur) : on relance
+  // flux figé (ni image ni erreur) : on relance selon le délai configuré
   state.wd = setInterval(() => {
-    if (state.dead || state.o.localId) return;
+    if (state.dead || state.checkingStream || state.o.localId) return;
     if (video.paused || state.seeking) { state.lastChange = Date.now(); return; }
     if (video.currentTime !== state.lastT) { state.lastT = video.currentTime; state.lastChange = Date.now(); return; }
-    if (Date.now() - state.lastChange > 20000) {
+    const stallMs = Math.max(8, Number(cfg.stall_timeout_sec) || 15) * 1000;
+    if (Date.now() - state.lastChange > stallMs) {
       state.lastChange = Date.now();
       reconnect();
     }
-  }, 5000);
+  }, 3000);
+  state.statsTimer = setInterval(updateStatsPill, 1000);
 
   // ---------------------------------------------------------------- source
   function destroyEngine() {
@@ -319,7 +414,7 @@ export async function openPlayer(o) {
 
   // Bascule HLS <-> TS une fois pour les flux live en cas d'échec.
   function fallbackOrFail(msg) {
-    if (isLive && !state.triedAlt && state.o.kind === "live" && !state.o.localId) {
+    if (isLive && cfg.auto_fallback_format !== false && !state.triedAlt && state.o.kind === "live" && !state.o.localId) {
       state.triedAlt = true;
       state.fmtOverride = state.info?.format === "hls" ? "ts" : "m3u8";
       flash("Nouvelle tentative (" + (state.fmtOverride === "ts" ? "TS" : "HLS") + ")");
@@ -328,6 +423,7 @@ export async function openPlayer(o) {
   }
 
   async function start() {
+    if (state.dead) return;
     spinner.classList.add("on");
     errBox.classList.add("hidden");
     destroyEngine();
@@ -342,8 +438,10 @@ export async function openPlayer(o) {
         info = await api.resolveStream({ kind: state.o.kind, id: state.o.id, ext: state.o.ext || null, format: state.fmtOverride });
       }
     } catch (e) {
-      return fail(errMsg(e));
+      if (!state.dead) fail(errMsg(e));
+      return;
     }
+    if (state.dead) return;
     state.info = info;
     state.lastChange = Date.now();
     state.lastT = -1;
@@ -354,41 +452,114 @@ export async function openPlayer(o) {
     attach(info);
   }
 
+  function attachNativeHls(info) {
+    destroyEngine();
+    state.engineName = "HLS natif";
+    video.src = info.url;
+    video.play().catch(() => {});
+    updateStatsPill();
+  }
+
   function attach(info) {
+    const prof = getBufProfile();
+    state.retries = 0;
+    state.mediaRetries = 0;
+
     if (info.format === "hls") {
-      if (Hls.isSupported()) {
+      const eng = state.hlsEngineOverride || cfg.hls_engine || "auto";
+      const useNativeDirect = (eng === "native" && canNativeHls) || !Hls.isSupported();
+      if (useNativeDirect) {
+        attachNativeHls(info);
+      } else {
+        state.engineName = "HLS";
+        let hasVideoCodec = false;
+        let hasAudioCodec = false;
+        let checkedSilentAudio = false;
         const hls = new Hls({
           enableWorker: true,
-          maxBufferLength: 24,
-          maxMaxBufferLength: 48,
-          backBufferLength: 20,
-          liveSyncDurationCount: 3,
-          liveMaxLatencyDurationCount: 10,
-          manifestLoadingMaxRetry: 2,
-          levelLoadingMaxRetry: 3,
-          fragLoadingMaxRetry: 4,
+          maxBufferLength: prof.hlsMax,
+          maxMaxBufferLength: prof.hlsMaxMax,
+          backBufferLength: prof.hlsBack,
+          liveSyncDurationCount: prof.hlsLiveSync,
+          liveMaxLatencyDurationCount: prof.hlsLiveMax,
+          maxBufferHole: 0.8,
+          highBufferWatchdogPeriod: 3,
+          nudgeMaxRetry: 6,
+          manifestLoadingTimeOut: 15000,
+          manifestLoadingMaxRetry: 4,
+          levelLoadingTimeOut: 15000,
+          levelLoadingMaxRetry: 4,
+          fragLoadingTimeOut: 25000,
+          fragLoadingMaxRetry: 6,
           startFragPrefetch: true,
         });
         state.hls = hls;
         hls.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(() => {}));
+        hls.on(Hls.Events.BUFFER_CODECS, (_e, data) => {
+          if (data?.video) hasVideoCodec = true;
+          if (data?.audio) hasAudioCodec = true;
+        });
+        hls.on(Hls.Events.FRAG_BUFFERED, () => {
+          if (checkedSilentAudio || eng !== "auto") return;
+          checkedSilentAudio = true;
+          // Piste audio absente du remux MSE (ex. Dolby Digital Plus E-AC-3 ignoré par hls.js)
+          if (hasVideoCodec && !hasAudioCodec && (!hls.audioTracks || hls.audioTracks.length === 0)) {
+            if (canNativeHls) {
+              flash("Audio Dolby détecté → HLS natif");
+              attachNativeHls(info);
+            } else if (isLive && cfg.auto_fallback_format !== false && !state.triedAlt) {
+              state.triedAlt = true;
+              state.fmtOverride = "ts";
+              flash("Audio non décodé en HLS → MPEG-TS");
+              start();
+            }
+          }
+        });
         hls.on(Hls.Events.ERROR, (_e, d) => {
+          const reason = String(d?.reason || d?.error?.message || "");
+          // hls.js rejette E-AC-3 (0x87) avec une erreur non fatale FRAG_PARSING_ERROR : on bascule immédiatement !
+          if (!d.fatal && eng === "auto" && /Unsupported EC-3|Containerless ec-3/i.test(reason)) {
+            if (canNativeHls) {
+              flash("Audio Dolby E-AC-3 → HLS natif");
+              return attachNativeHls(info);
+            }
+            if (isLive && cfg.auto_fallback_format !== false && !state.triedAlt) {
+              state.triedAlt = true;
+              state.fmtOverride = "ts";
+              flash("Audio Dolby E-AC-3 → MPEG-TS");
+              return start();
+            }
+          }
           if (!d.fatal) return;
-          if (d.type === Hls.ErrorTypes.NETWORK_ERROR && (state.retries = (state.retries || 0) + 1) < 3) hls.startLoad();
+          if (d.type === Hls.ErrorTypes.NETWORK_ERROR && (state.retries = (state.retries || 0) + 1) < 4) hls.startLoad();
           else if (d.type === Hls.ErrorTypes.MEDIA_ERROR && (state.mediaRetries = (state.mediaRetries || 0) + 1) < 3) hls.recoverMediaError();
-          else if (!reconnect()) fallbackOrFail("Flux HLS inaccessible (" + (d.details || d.type) + ")");
+          else if (eng === "auto" && canNativeHls && state.engineName !== "HLS natif") {
+            flash("Repli sur HLS natif…");
+            attachNativeHls(info);
+          } else if (!reconnect()) fallbackOrFail("Flux HLS inaccessible (" + (d.details || d.type) + ")");
         });
         hls.loadSource(info.url);
         hls.attachMedia(video);
-      } else {
-        video.src = info.url;
-        video.play().catch(() => {});
       }
     } else if (info.format === "ts" || info.format === "tsfile") {
       if (!mpegts.getFeatureList().mseLivePlayback) return fail("Ce système ne sait pas lire les flux TS");
+      state.engineName = "MPEG-TS";
       const live = info.format === "ts";
       const mp = mpegts.createPlayer(
         { type: "mpegts", isLive: live, url: info.url },
-        { enableWorker: true, enableStashBuffer: !live, liveBufferLatencyChasing: live, liveBufferLatencyMaxLatency: 6, liveBufferLatencyMinRemain: 0.8, lazyLoad: !live }
+        {
+          enableWorker: true,
+          // Tampon d'entrée activé même en direct pour absorber les serveurs envoyant des rafales de 10 s
+          enableStashBuffer: true,
+          stashInitialSize: live ? prof.tsStash : 1024 * 1024,
+          liveBufferLatencyChasing: live && prof.tsChase,
+          liveBufferLatencyMaxLatency: prof.tsMaxLat,
+          liveBufferLatencyMinRemain: prof.tsMinRem,
+          autoCleanupSourceBuffer: true,
+          autoCleanupMaxBackwardDuration: 30,
+          autoCleanupMinBackwardDuration: 15,
+          lazyLoad: !live,
+        }
       );
       state.mp = mp;
       mp.on(mpegts.Events.ERROR, (type, detail) => { if (!reconnect()) fallbackOrFail("Flux TS inaccessible (" + (detail || type) + ")"); });
@@ -396,9 +567,11 @@ export async function openPlayer(o) {
       mp.load();
       mp.play()?.catch?.(() => {});
     } else {
+      state.engineName = "Direct";
       video.src = info.url;
       video.play().catch(() => {});
     }
+    updateStatsPill();
     showUi();
   }
 
@@ -423,7 +596,9 @@ export async function openPlayer(o) {
     state.o = { ...state.o, id: it.id, title: it.name, logo: it.logo, ext: it.ext, archive: it.archive, ctx };
     state.triedAlt = false;
     state.fmtOverride = null;
+    state.hlsEngineOverride = null;
     state.retry = 0;
+    state.stallCount = 0;
     titleEl.textContent = it.name;
     if (ep.open) { ep.list = []; ep.sel = 0; drawEpg(); loadEpgPanel(); bumpEpg(); }
     subEl.textContent = "";
@@ -731,6 +906,34 @@ export async function openPlayer(o) {
     }
     if (isLive && !state.o.localId)
       section("Format du flux", [["HLS (m3u8)", "m3u8"], ["MPEG-TS", "ts"]], state.fmtOverride || (state.info?.format === "ts" ? "ts" : "m3u8"), (v) => { state.fmtOverride = v; state.triedAlt = true; start(); });
+    if (state.info?.format === "hls" && canNativeHls) {
+      const curEng = state.hlsEngineOverride || cfg.hls_engine || "auto";
+      section("Moteur HLS", [["Auto (recommandé)", "auto"], ["Natif (Dolby E-AC-3)", "native"], ["hls.js", "hlsjs"]], curEng, (v) => {
+        state.hlsEngineOverride = v;
+        start();
+      });
+    }
+    section(
+      "Mémoire tampon (anti-coupure)",
+      [["Court (~3 s)", "low"], ["Équilibré (~12 s)", "normal"], ["Élevé (~25 s)", "high"], ["Maximum (~45 s)", "max"]],
+      cfg.buffer_mode || "normal",
+      async (v) => {
+        cfg.buffer_mode = v;
+        try { const s = await api.getSettings(); s.buffer_mode = v; await api.setSettings(s); } catch {}
+        flash("Tampon : " + ({ low: "Court", normal: "Équilibré", high: "Élevé", max: "Maximum" }[v] || v));
+        start();
+      }
+    );
+    section("État du tampon à l'écran", [["Masqué", false], ["Affiché", true]], Boolean(cfg.show_stream_stats), async (v) => {
+      cfg.show_stream_stats = v;
+      updateStatsPill();
+      try { const s = await api.getSettings(); s.show_stream_stats = v; await api.setSettings(s); } catch {}
+    });
+    if (!state.o.localId && !state.o.catchup) {
+      body.append(h("div", { class: "menu-sec" }, "Diagnostic & stabilité"));
+      body.append(h("div", { class: "chips" },
+        h("button", { class: "chip", onClick: () => { layer.close(); runStreamCheck(); } }, "Vérifier ce flux…")));
+    }
     section("Minuteur de veille", [["Désactivé", 0], ["15 min", 15], ["30 min", 30], ["60 min", 60], ["90 min", 90]], state.sleepMin || 0, (m) => {
       clearTimeout(state.sleepTimer);
       state.sleepMin = m;
@@ -740,6 +943,72 @@ export async function openPlayer(o) {
       }
     });
     const layer = sheet({ title: "Options de lecture", content: body });
+  }
+
+  async function runStreamCheck() {
+    if (state.dead || state.o.localId) return;
+    // Libère la connexion pendant l'analyse pour ne pas saturer un compte limité à 1 connexion simultanée
+    state.checkingStream = true;
+    const resumeAt = !isLive && isFinite(video.currentTime) ? video.currentTime : 0;
+    destroyEngine();
+    spinner.classList.add("on");
+
+    const box = h("div", { class: "ask" },
+      h("div", { class: "row" }, h("div", { class: "spin" }), h("span", null, "Analyse du serveur, des codecs et du débit en cours…")));
+    let closed = false;
+    const resume = () => {
+      if (closed) return;
+      closed = true;
+      state.checkingStream = false;
+      if (!state.dead) {
+        if (resumeAt > 3) state.o.startAt = resumeAt;
+        start();
+      }
+    };
+    const diagLayer = sheet({ title: "Vérification du flux", content: box, onClose: resume });
+
+    try {
+      const fmt = state.fmtOverride || (state.info?.format === "ts" ? "ts" : null);
+      const d = await api.checkStream({ kind: state.o.kind, id: state.o.id, ext: state.o.ext || null, format: fmt });
+      spinner.classList.remove("on");
+      if (closed || state.dead) return;
+
+      const kv = (k, v, cls = "") => v ? h("div", { class: "kv" }, h("span", null, k), h("b", { class: cls }, v)) : null;
+      const gradeLabel = { ok: "Stable", warn: "À optimiser", bad: "Instable / saturé" }[d.grade] || "Analysé";
+      const ratioTxt = d.speed_ratio > 0 ? `${d.speed_mbps} Mb/s (requis ~${d.bitrate_mbps} Mb/s · marge ×${d.speed_ratio})` : `${d.speed_mbps} Mb/s`;
+      const segTxt = d.segment_sec > 0 ? `${d.segment_sec} s (réserve serveur ${d.window_sec} s)` : "";
+
+      box.replaceChildren(
+        h("div", { class: "card", style: { margin: 0 } },
+          kv("Diagnostic", gradeLabel, d.grade),
+          kv("Format testé", d.format + (d.redirected ? " · Edge redirigé" : "")),
+          kv("Temps de réponse", `${d.latency_ms} ms`, d.latency_ms > 2200 ? "warn" : "ok"),
+          kv("Débit mesuré", ratioTxt, d.speed_ratio > 0 && d.speed_ratio < 1.15 ? "bad" : "ok"),
+          kv("Découpage HLS", segTxt),
+          kv("Vidéo détectée", d.video_codec || "—"),
+          kv("Audio détecté", d.audio_codec || "—", d.dolby_audio ? "warn" : ""),
+          kv("Connexions compte", d.connections)),
+        h("div", { class: "diag-advice" },
+          ...(d.advice || []).map((a) => h("div", { class: "hint" }, a))),
+        h("div", { class: "row wrap" },
+          cfg.buffer_mode !== "high" && cfg.buffer_mode !== "max"
+            ? h("button", { class: "btn ghost", onClick: async () => {
+                cfg.buffer_mode = "high";
+                try { const s = await api.getSettings(); s.buffer_mode = "high"; await api.setSettings(s); } catch {}
+                toast("Tampon passé sur « Élevé (~25 s) »", 2200);
+                diagLayer.close();
+              } }, "Activer tampon Élevé")
+            : null,
+          h("button", { class: "btn", onClick: () => diagLayer.close() }, "Reprendre la lecture"))
+      );
+    } catch (e) {
+      spinner.classList.remove("on");
+      if (closed || state.dead) return;
+      box.replaceChildren(
+        h("p", { class: "muted" }, "Échec de la vérification : " + errMsg(e)),
+        h("button", { class: "btn", onClick: () => diagLayer.close() }, "Fermer")
+      );
+    }
   }
 
   // ---------------------------------------------------------------- sous-titres externes
@@ -807,6 +1076,8 @@ export async function openPlayer(o) {
     saveProgress();
     clearInterval(state.saveTimer);
     clearInterval(state.wd);
+    clearInterval(state.statsTimer);
+    clearInterval(state.cushionTimer);
     clearInterval(state.nextTimer);
     clearTimeout(state.retryTimer);
     clearTimeout(state.okTimer);
@@ -835,6 +1106,7 @@ export async function openPlayer(o) {
   if (!isLive && !o.catchup && !o.localId && o.startAt == null) {
     try { state.o.startAt = await api.getProgress(o.kind === "series" ? "series" : o.kind, o.id); } catch {}
   }
+  if (state.dead) return;
   start();
   loadEpg();
 }

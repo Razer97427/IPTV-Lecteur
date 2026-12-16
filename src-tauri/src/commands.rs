@@ -27,6 +27,7 @@ pub struct AppState {
     pub dir: PathBuf,
     pub settings: Mutex<Settings>,
     pub http: Arc<RwLock<reqwest::Client>>,
+    pub proxy_cfg: Arc<RwLock<proxy::ProxyConfig>>,
     pub profiles: Mutex<Vec<Profile>>,
     pub active: Mutex<Option<Active>>,
     pub dl: Arc<Manager>,
@@ -1170,6 +1171,250 @@ pub async fn resolve_stream(
     })
 }
 
+/// Diagnostic de santé et de stabilité d'un flux en direct ou VOD.
+#[derive(Serialize, Default)]
+pub struct StreamDiag {
+    pub ok: bool,
+    /// "ok" | "warn" | "bad"
+    pub grade: String,
+    pub format: String,
+    pub latency_ms: u64,
+    pub redirected: bool,
+    pub segment_sec: f64,
+    pub window_sec: f64,
+    pub bitrate_mbps: f64,
+    pub speed_mbps: f64,
+    pub speed_ratio: f64,
+    pub video_codec: String,
+    pub audio_codec: String,
+    pub dolby_audio: bool,
+    pub connections: String,
+    pub advice: Vec<String>,
+}
+
+fn parse_hls_durations(body: &str, base: &url::Url) -> (f64, f64, Option<String>, Option<String>) {
+    let mut target_dur = 0.0f64;
+    let mut sum_dur = 0.0f64;
+    let mut count = 0usize;
+    let mut last_seg = None;
+    let mut variant = None;
+    let has_extinf = body.contains("#EXTINF");
+
+    for raw in body.lines() {
+        let l = raw.trim();
+        if l.is_empty() {
+            continue;
+        }
+        if let Some(v) = l.strip_prefix("#EXT-X-TARGETDURATION:") {
+            target_dur = v.trim().parse().unwrap_or(0.0);
+        } else if let Some(v) = l.strip_prefix("#EXTINF:") {
+            let num = v.split(',').next().unwrap_or("").trim();
+            if let Ok(d) = num.parse::<f64>() {
+                sum_dur += d;
+                count += 1;
+            }
+        } else if !l.starts_with('#') {
+            if let Ok(u) = base.join(l) {
+                let s = u.to_string();
+                if !has_extinf || s.split('?').next().unwrap_or(&s).to_ascii_lowercase().ends_with(".m3u8") {
+                    if variant.is_none() {
+                        variant = Some(s);
+                    }
+                } else {
+                    last_seg = Some(s);
+                }
+            }
+        }
+    }
+    let avg = if count > 0 { sum_dur / count as f64 } else { target_dur };
+    (avg, sum_dur, last_seg, variant)
+}
+
+#[tauri::command]
+pub async fn check_stream(
+    st: St<'_>,
+    kind: String,
+    id: String,
+    ext: Option<String>,
+    format: Option<String>,
+) -> Result<StreamDiag, String> {
+    use futures_util::StreamExt;
+    use std::time::Instant;
+
+    let (direct, _) = direct_url(&st, &kind, &id, ext.as_deref().unwrap_or(""), format.as_deref())?;
+    let profile = active_profile(&st)?;
+    let cur_settings = st.settings.lock().unwrap().clone();
+    let http = client(&st);
+
+    let t0 = Instant::now();
+    let resp = http
+        .get(&direct)
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await
+        .map_err(|e| format!("Serveur injoignable : {}", xtream::friendly(&e)))?;
+    let latency_ms = t0.elapsed().as_millis() as u64;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("Le serveur a répondu HTTP {status}"));
+    }
+
+    let final_url = resp.url().clone();
+    let redirected = final_url.as_str() != direct;
+    let ct = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
+    let is_m3u8 = ct.contains("mpegurl") || final_url.path().to_lowercase().ends_with(".m3u8");
+
+    let mut diag = StreamDiag {
+        ok: true,
+        grade: "ok".into(),
+        latency_ms,
+        redirected,
+        ..Default::default()
+    };
+
+    if is_m3u8 {
+        diag.format = "HLS (m3u8)".into();
+        let mut playlist = resp.text().await.map_err(|e| format!("Playlist illisible : {e}"))?;
+        let mut base = final_url;
+        let (mut seg_sec, mut win_sec, mut seg_url, variant) = parse_hls_durations(&playlist, &base);
+
+        // Si c'est une master playlist, ouvre la première variante
+        if seg_url.is_none() {
+            if let Some(var_url) = variant {
+                if let Ok(r2) = http.get(&var_url).timeout(Duration::from_secs(10)).send().await {
+                    if r2.status().is_success() {
+                        base = r2.url().clone();
+                        if let Ok(txt) = r2.text().await {
+                            playlist = txt;
+                            let p2 = parse_hls_durations(&playlist, &base);
+                            seg_sec = p2.0;
+                            win_sec = p2.1;
+                            seg_url = p2.2;
+                        }
+                    }
+                }
+            }
+        }
+        diag.segment_sec = (seg_sec * 10.0).round() / 10.0;
+        diag.window_sec = (win_sec * 10.0).round() / 10.0;
+
+        if let Some(su) = seg_url {
+            let ts0 = Instant::now();
+            if let Ok(sr) = http.get(&su).timeout(Duration::from_secs(10)).send().await {
+                if sr.status().is_success() {
+                    let mut buf = Vec::with_capacity(1024 * 1024);
+                    let mut body = sr.bytes_stream();
+                    while let Some(Ok(chunk)) = body.next().await {
+                        buf.extend_from_slice(&chunk);
+                        if buf.len() >= 4 * 1024 * 1024 || ts0.elapsed() >= Duration::from_secs(6) {
+                            break;
+                        }
+                    }
+                    let dt = ts0.elapsed().as_secs_f64().max(0.05);
+                    diag.speed_mbps = ((buf.len() as f64 * 8.0 / dt / 1_000_000.0) * 100.0).round() / 100.0;
+                    if seg_sec > 0.5 && buf.len() < 4 * 1024 * 1024 {
+                        diag.bitrate_mbps = ((buf.len() as f64 * 8.0 / seg_sec / 1_000_000.0) * 100.0).round() / 100.0;
+                        if diag.bitrate_mbps > 0.05 {
+                            diag.speed_ratio = ((diag.speed_mbps / diag.bitrate_mbps) * 10.0).round() / 10.0;
+                        }
+                    }
+                    let (vc, ac, dolby) = crate::mediainfo::inspect_ts_codecs(&buf);
+                    diag.video_codec = vc;
+                    diag.audio_codec = ac;
+                    diag.dolby_audio = dolby;
+                }
+            }
+        }
+    } else {
+        diag.format = if kind == "live" { "MPEG-TS continu".into() } else { "Fichier direct".into() };
+        let ts0 = Instant::now();
+        let mut buf = Vec::with_capacity(1024 * 1024);
+        let mut body = resp.bytes_stream();
+        while let Some(Ok(chunk)) = body.next().await {
+            buf.extend_from_slice(&chunk);
+            if buf.len() >= 3 * 1024 * 1024 || ts0.elapsed() >= Duration::from_millis(2600) {
+                break;
+            }
+        }
+        let dt = ts0.elapsed().as_secs_f64().max(0.05);
+        diag.speed_mbps = ((buf.len() as f64 * 8.0 / dt / 1_000_000.0) * 100.0).round() / 100.0;
+        let (vc, ac, dolby) = crate::mediainfo::inspect_ts_codecs(&buf);
+        diag.video_codec = vc;
+        diag.audio_codec = ac;
+        diag.dolby_audio = dolby;
+    }
+
+    // État des connexions du compte Xtream en temps réel
+    if profile.kind == "xtream" {
+        if let Ok(Ok(acc)) = tokio::time::timeout(Duration::from_secs(4), xtream::authenticate(&http, &profile)).await {
+            let act: u32 = acc.active_connections.parse().unwrap_or(0);
+            let max: u32 = acc.max_connections.parse().unwrap_or(0);
+            if max > 0 {
+                diag.connections = format!("{} / {}", acc.active_connections, acc.max_connections);
+                if act > max {
+                    diag.grade = "bad".into();
+                    diag.advice.push(format!(
+                        "Quota dépassé ({act}/{max} connexions actives) : un autre appareil utilise ton abonnement, le serveur va couper le flux."
+                    ));
+                } else if max == 1 {
+                    diag.advice.push("Abonnement limité à 1 connexion simultanée : évite d'ouvrir le flux sur un autre appareil en même temps.".into());
+                }
+            }
+        }
+    }
+
+    if diag.dolby_audio {
+        diag.advice.push(format!(
+            "Piste audio {} détectée : hls.js ne décode pas ce codec en M2TS. Utilise le moteur HLS « Automatique » / « Natif » (macOS) ou le format MPEG-TS pour avoir le son.",
+            diag.audio_codec
+        ));
+    }
+    if diag.segment_sec >= 8.0 {
+        if cur_settings.buffer_mode == "low" {
+            diag.grade = "warn".into();
+            diag.advice.push(format!(
+                "Ce flux découpe la vidéo en longs segments de {:.0} s : passe la mémoire tampon sur « Équilibré » ou « Élevé » pour éviter les coupures.",
+                diag.segment_sec
+            ));
+        } else {
+            diag.advice.push(format!(
+                "Segments serveur de {:.0} s (réserve playlist {:.0} s) : le tampon « Équilibré » ou « Élevé » est adapté.",
+                diag.segment_sec, diag.window_sec
+            ));
+        }
+    }
+    if diag.speed_ratio > 0.0 && diag.speed_ratio < 1.15 {
+        diag.grade = if diag.speed_ratio < 0.95 { "bad".into() } else { "warn".into() };
+        diag.advice.push(format!(
+            "Débit de téléchargement juste ({:.1} Mb/s pour un flux à {:.1} Mb/s, marge ×{:.1}) : augmente la mémoire tampon sur « Élevé » ou « Maximum ».",
+            diag.speed_mbps, diag.bitrate_mbps, diag.speed_ratio
+        ));
+    } else if diag.speed_ratio >= 1.5 {
+        diag.advice.push(format!(
+            "Débit réseau confortable ({:.1} Mb/s mesurés pour {:.1} Mb/s requis, marge ×{:.1}).",
+            diag.speed_mbps, diag.bitrate_mbps, diag.speed_ratio
+        ));
+    }
+    if latency_ms > 2500 {
+        if diag.grade == "ok" {
+            diag.grade = "warn".into();
+        }
+        diag.advice.push(format!(
+            "Serveur lent à répondre ({latency_ms} ms) : garde le pré-chargement HLS et le cache mémoire activés."
+        ));
+    }
+    if diag.advice.is_empty() {
+        diag.advice.push("Flux réactif et paramètres optimaux.".into());
+    }
+
+    Ok(diag)
+}
+
 /// Lit le début d'un film ou d'un épisode pour y trouver les réglages d'encodage x264 / x265.
 /// S'arrête dès que la signature est trouvée, au plus tard après 12 Mo ou 45 secondes.
 #[tauri::command]
@@ -1283,7 +1528,10 @@ pub fn set_settings(st: St, mut settings: Settings) -> Result<(), String> {
         return Err("Code PIN requis pour afficher les catégories adultes".into());
     }
     settings.max_downloads = settings.max_downloads.clamp(1, 4);
+    settings.proxy_cache_mb = settings.proxy_cache_mb.min(512);
+    settings.stall_timeout_sec = settings.stall_timeout_sec.clamp(8, 90);
     st.dl.set_limit(settings.max_downloads as usize);
+    *st.proxy_cfg.write().unwrap() = proxy::ProxyConfig::from_settings(settings.proxy_cache_mb, settings.hls_prefetch);
     store::save_json(&st.dir.join("settings.json"), &settings)?;
     *st.http.write().unwrap() = crate::build_client(&settings);
     *st.settings.lock().unwrap() = settings;
@@ -1369,7 +1617,10 @@ pub fn import_backup(st: St, data: String) -> Result<usize, String> {
     let mut s = b.settings;
     s.last_profile = st.settings.lock().unwrap().last_profile.clone();
     s.max_downloads = s.max_downloads.clamp(1, 4);
+    s.proxy_cache_mb = s.proxy_cache_mb.min(512);
+    s.stall_timeout_sec = s.stall_timeout_sec.clamp(8, 90);
     st.dl.set_limit(s.max_downloads as usize);
+    *st.proxy_cfg.write().unwrap() = proxy::ProxyConfig::from_settings(s.proxy_cache_mb, s.hls_prefetch);
     store::save_json(&st.dir.join("settings.json"), &s)?;
     *st.http.write().unwrap() = crate::build_client(&s);
     *st.settings.lock().unwrap() = s;

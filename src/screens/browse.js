@@ -7,7 +7,7 @@ import { openDetail } from "./detail.js";
 import { createMini } from "../miniplayer.js";
 import { itemMenu } from "../itemmenu.js";
 import { onLongPress } from "../longpress.js";
-import { askText, ensureUnlocked, actionSheet } from "../dialogs.js";
+import { askConfirm, askText, ensureUnlocked, actionSheet } from "../dialogs.js";
 
 const persisted = {}; // état conservé par onglet
 /** À appeler au changement de profil : catégories et filtres ne sont plus valables. */
@@ -203,7 +203,7 @@ export function createBrowse(kind, app) {
           if (n) { await api.renameGroup(g.id, n); reload(); }
         }],
         ["Supprimer le groupe", async () => {
-          if (!confirm(`Supprimer le groupe « ${g.name} » ? (les éléments ne sont pas supprimés)`)) return;
+          if (!(await askConfirm({ title: "Supprimer le groupe", label: `Supprimer le groupe « ${g.name} » ? (les éléments ne sont pas supprimés)`, ok: "Supprimer", danger: true }))) return;
           await api.deleteGroup(g.id);
           if (st.cat === "grp:" + g.id) { st.cat = "all"; st.catName = "Tout"; catBtn.querySelector(".tool-label").textContent = "Tout"; vl.reset(); }
           reload();

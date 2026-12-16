@@ -49,13 +49,23 @@ pub fn run() {
             dl.set_app(app.handle().clone());
             dl.set_limit(settings.max_downloads as usize);
 
+            let proxy_cfg = Arc::new(RwLock::new(proxy::ProxyConfig::from_settings(
+                settings.proxy_cache_mb,
+                settings.hls_prefetch,
+            )));
             let token = uuid::Uuid::new_v4().simple().to_string();
-            let port = tauri::async_runtime::block_on(proxy::start(http.clone(), dl.clone(), token.clone()))?;
+            let port = tauri::async_runtime::block_on(proxy::start(
+                http.clone(),
+                proxy_cfg.clone(),
+                dl.clone(),
+                token.clone(),
+            ))?;
 
             app.manage(AppState {
                 dir,
                 settings: Mutex::new(settings),
                 http,
+                proxy_cfg,
                 profiles: Mutex::new(profiles),
                 active: Mutex::new(None),
                 dl,
@@ -131,6 +141,7 @@ pub fn run() {
             commands::get_history,
             commands::remove_history,
             commands::resolve_stream,
+            commands::check_stream,
             commands::probe_encoder,
             commands::start_download,
             commands::list_downloads,

@@ -164,8 +164,9 @@ export function toast(msg, ms = 2600) {
   let t = $("#toast");
   if (!t) {
     t = h("div", { id: "toast" });
-    document.body.append(t);
   }
+  const host = document.fullscreenElement || document.body;
+  if (t.parentNode !== host) host.append(t);
   t.textContent = msg;
   t.classList.add("show");
   clearTimeout(toastTimer);
