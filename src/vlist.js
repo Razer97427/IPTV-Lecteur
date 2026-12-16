@@ -24,6 +24,7 @@ export class VList {
     this.inner = document.createElement("div");
     this.inner.className = "vl-inner";
     this.el.classList.add("vl");
+    this.el._vl = this;
     this.el.append(this.inner);
     this._raf = 0;
     this.el.addEventListener("scroll", () => this.schedule(), { passive: true });
@@ -86,6 +87,40 @@ export class VList {
     this.update();
   }
 
+  /** Navigation télécommande : déplace le focus d'un élément à l'autre, même hors du DOM virtualisé.
+   *  Renvoie true si la touche est gérée ; false quand on sort de la liste (bord haut / gauche). */
+  step(active, dir) {
+    let cur = -1;
+    for (const [i, n] of this.nodes) if (n === active) { cur = i; break; }
+    if (cur < 0) return false;
+    const col = cur % this.cols;
+    let j = cur;
+    if (dir === "down") j = cur + this.cols;
+    else if (dir === "up") j = cur - this.cols;
+    else if (dir === "right") j = col < this.cols - 1 ? cur + 1 : -2;
+    else if (dir === "left") j = col > 0 ? cur - 1 : -1;
+    if (j === -2) return true; // bord droit : on reste
+    if (j < 0) return false; // sort de la liste (barre d'outils, menu latéral)
+    if (j >= this.total) {
+      // dernière ligne partielle : aller au tout dernier élément
+      if (dir === "down" && Math.floor(cur / this.cols) < Math.floor((this.total - 1) / this.cols)) j = this.total - 1;
+      else return true;
+    }
+    this.focusIndex(j);
+    return true;
+  }
+
+  focusIndex(j) {
+    const rowTop = Math.floor(j / this.cols) * this.rowSize;
+    const h = this.el.clientHeight;
+    if (rowTop < this.el.scrollTop) this.el.scrollTop = rowTop;
+    else if (rowTop + this.rowSize > this.el.scrollTop + h) this.el.scrollTop = rowTop + this.rowSize - h;
+    this._wantFocus = j;
+    this.update();
+    const n = this.nodes.get(j);
+    if (n && !n._skel) { n.focus({ preventScroll: true }); this._wantFocus = -1; }
+  }
+
   itemAt(i) {
     const p = this.pages.get(Math.floor(i / this.pageSize));
     return p ? p[i % this.pageSize] : undefined;
@@ -123,7 +158,7 @@ export class VList {
         if (node) node.replaceWith(fresh);
         else this.inner.append(fresh);
         this.nodes.set(i, fresh);
-        if (hadFocus) fresh.focus({ preventScroll: true });
+        if (hadFocus || (this._wantFocus === i && item)) { fresh.focus({ preventScroll: true }); this._wantFocus = -1; }
         node = fresh;
       }
       if (!item) needPages.add(Math.floor(i / this.pageSize));

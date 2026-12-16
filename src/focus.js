@@ -40,6 +40,9 @@ export function moveFocus(dir, root = scopeEl()) {
     focusEl(pool[0]);
     return true;
   }
+  // liste virtualisée (chaînes, films, séries) : on navigue par index, les voisins ne sont pas tous dans le DOM
+  const vl = active.closest?.(".vl")?._vl;
+  if (vl && vl.step(active, dir)) return true;
   const a = active.getBoundingClientRect();
   const cx = a.left + a.width / 2, cy = a.top + a.height / 2;
   let best = null, bestScore = Infinity;
