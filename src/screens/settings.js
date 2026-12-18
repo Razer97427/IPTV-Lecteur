@@ -84,6 +84,43 @@ export function createSettings(app) {
       reloadEpg.disabled = false;
     });
 
+    // ---- stockage des téléchargements (disque, partage SMB ou NFS)
+    const stBox = h("div");
+    const drawStorage = () => {
+      const kind = s.dl_store || "local";
+      const hint = () => { if (info) info.textContent = s.dl_host && s.dl_share ? "" : "Tant que le serveur et le partage ne sont pas renseignés, les téléchargements restent sur l'appareil."; };
+      let info = null;
+      const field = (label, key, ph, type = "text") => {
+        const i = h("input", { type, value: s[key] || "", placeholder: ph, spellcheck: "false", autocapitalize: "off", autocomplete: "off", onChange: () => { s[key] = i.value.trim(); save(); hint(); } });
+        return h("div", { class: "set-row col" }, h("div", { class: "set-label" }, label), i);
+      };
+      const sel = h("select", { onChange: () => { s.dl_store = sel.value; save(); drawStorage(); } },
+        [["Sur cet appareil", "local"], ["Partage réseau SMB (Windows, NAS, box)", "smb"], ["Partage réseau NFS (NAS, Linux)", "nfs"]].map(([l, v]) => h("option", { value: v, selected: kind === v }, l)));
+      const out = [h("div", { class: "set-row sel" }, h("div", null, h("div", { class: "set-label" }, "Où enregistrer les téléchargements"), h("div", { class: "set-desc" }, "Les films, épisodes et enregistrements sont écrits directement sur le partage, sans passer par le disque de l'appareil. Les fichiers déjà téléchargés restent là où ils sont.")), sel)];
+      if (kind !== "local") {
+        const smb = kind === "smb";
+        out.push(...[
+          field("Adresse du serveur", "dl_host", smb ? "192.168.1.20 ou nas.local" : "192.168.1.20"),
+          field(smb ? "Nom du partage" : "Dossier exporté (export NFS)", "dl_share", smb ? "video" : "/volume1/video"),
+          field("Sous-dossier (créé si besoin)", "dl_dir", "IPTV Lecteur"),
+          smb ? field("Identifiant", "dl_user", "utilisateur (ou DOMAINE\\utilisateur) ; vide = invité") : field("Utilisateur NFS (uid ou uid:gid)", "dl_user", "1000:1000"),
+          smb ? field("Mot de passe", "dl_pass", "mot de passe", "password") : null,
+          !smb ? h("div", { class: "set-row col" }, h("div", { class: "set-desc" }, "NFS : le serveur doit autoriser l'adresse de cet appareil en lecture/écriture. Certains serveurs exigent aussi l'option « ports non privilégiés » (Synology : autoriser les connexions depuis des ports non privilégiés).")) : null,
+        ].filter(Boolean));
+        info = h("div", { class: "set-desc" });
+        hint();
+        const test = btn("Tester la connexion", async () => {
+          test.disabled = true;
+          info.textContent = "Test en cours…";
+          try { info.textContent = "✔ " + (await api.testStorage(s)); } catch (e) { info.textContent = "✖ " + errMsg(e); }
+          test.disabled = false;
+        });
+        out.push(h("div", { class: "set-row col" }, info, btnRow(test)));
+      }
+      stBox.replaceChildren(...out.filter(Boolean));
+    };
+    drawStorage();
+
     // ---- mise à jour de l'application
     const version = await getVersion().catch(() => "?");
     const updInfo = h("div", { class: "set-desc" }, "Version installée : " + version);
@@ -214,7 +251,8 @@ export function createSettings(app) {
 
       h("h2", { class: "sec" }, "Téléchargements"),
       h("div", { class: "card" },
-        select("Téléchargements simultanés", "Les téléchargements en plus attendent leur tour. Les enregistrements de chaînes ne comptent pas dans cette limite.", "max_downloads", [["1", 1], ["2", 2], ["3", 3], ["4", 4]], true)),
+        select("Téléchargements simultanés", "Les téléchargements en plus attendent leur tour. Les enregistrements de chaînes ne comptent pas dans cette limite.", "max_downloads", [["1", 1], ["2", 2], ["3", 3], ["4", 4]], true),
+        stBox),
 
       h("h2", { class: "sec" }, "Guide des programmes"),
       h("div", { class: "card" },

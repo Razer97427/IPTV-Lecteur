@@ -602,6 +602,9 @@ async fn file(
     if token != ctx.token {
         return err(StatusCode::FORBIDDEN, "forbidden");
     }
+    if let Some((cfg, name)) = ctx.dl.completed_remote(&id) {
+        return remote_file(cfg, name, req).await;
+    }
     let Some(path) = ctx.dl.completed_path(&id) else {
         return err(StatusCode::NOT_FOUND, "not found");
     };
@@ -609,6 +612,75 @@ async fn file(
         Ok(r) => r.into_response(),
         Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "io"),
     }
+}
+
+/// Lit un fichier du partage réseau (SMB / NFS) avec prise en charge des plages (Range) pour l'avance rapide.
+async fn remote_file(cfg: crate::storage::RemoteCfg, name: String, req: Request) -> Response {
+    let opened = async { crate::storage::Conn::open(&cfg).await?.reader(&name).await };
+    let (reader, size) = match opened.await {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::BAD_GATEWAY, &e),
+    };
+    let range = req
+        .headers()
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("bytes="))
+        .and_then(|v| {
+            let (a, b) = v.split_once('-')?;
+            let a: Option<u64> = a.trim().parse().ok();
+            let b: Option<u64> = b.trim().parse().ok();
+            match (a, b) {
+                (Some(a), Some(b)) => Some((a, b.min(size.saturating_sub(1)))),
+                (Some(a), None) => Some((a, size.saturating_sub(1))),
+                (None, Some(n)) => Some((size.saturating_sub(n), size.saturating_sub(1))),
+                _ => None,
+            }
+        });
+    let (start, end, partial) = match range {
+        Some((a, b)) if a <= b && a < size => (a, b, true),
+        Some(_) => {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{size}"))
+                .body(Body::empty())
+                .unwrap();
+        }
+        None => (0, size.saturating_sub(1), false),
+    };
+    let len = if size == 0 { 0 } else { end - start + 1 };
+    let ctype = match name.rsplit('.').next().map(|e| e.to_ascii_lowercase()).as_deref() {
+        Some("mp4") | Some("m4v") => "video/mp4",
+        Some("mkv") => "video/x-matroska",
+        Some("ts") => "video/mp2t",
+        Some("avi") => "video/x-msvideo",
+        Some("webm") => "video/webm",
+        _ => "application/octet-stream",
+    };
+    // lecture par blocs de 1 Mio, à la demande (le lecteur peut fermer la connexion à tout moment)
+    let stream = futures_util::stream::unfold((reader, start, len), |(mut r, pos, left)| async move {
+        if left == 0 {
+            return None;
+        }
+        let want = left.min(1024 * 1024) as usize;
+        match r.read(pos, want).await {
+            Ok(b) if !b.is_empty() => {
+                let n = b.len() as u64;
+                Some((Ok::<_, std::io::Error>(Bytes::from(b)), (r, pos + n, left - n)))
+            }
+            Ok(_) => None,
+            Err(e) => Some((Err(std::io::Error::other(e)), (r, pos, 0))),
+        }
+    });
+    let mut b = Response::builder()
+        .status(if partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK })
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_TYPE, ctype)
+        .header(header::CONTENT_LENGTH, len);
+    if partial {
+        b = b.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
+    }
+    b.body(Body::from_stream(stream)).unwrap()
 }
 
 #[cfg(test)]

@@ -75,6 +75,29 @@ pub struct Settings {
     pub auto_fallback_format: bool,
     /// Afficher en direct la réserve de tampon et le moteur actif dans le lecteur.
     pub show_stream_stats: bool,
+    /// Où stocker les téléchargements : "local" (appareil), "smb" ou "nfs" (partage réseau).
+    pub dl_store: String,
+    pub dl_host: String,
+    /// SMB : nom du partage. NFS : chemin exporté.
+    pub dl_share: String,
+    pub dl_dir: String,
+    pub dl_user: String,
+    pub dl_pass: String,
+}
+
+impl Settings {
+    /// Stockage réseau configuré (None = disque de l'appareil).
+    pub fn remote(&self) -> Option<crate::storage::RemoteCfg> {
+        let c = crate::storage::RemoteCfg {
+            kind: self.dl_store.clone(),
+            host: self.dl_host.clone(),
+            share: self.dl_share.clone(),
+            dir: self.dl_dir.clone(),
+            user: self.dl_user.clone(),
+            pass: self.dl_pass.clone(),
+        };
+        if c.ok() { Some(c) } else { None }
+    }
 }
 
 impl Default for Settings {
@@ -108,6 +131,12 @@ impl Default for Settings {
             stall_timeout_sec: 15,
             auto_fallback_format: true,
             show_stream_stats: false,
+            dl_store: "local".into(),
+            dl_host: String::new(),
+            dl_share: String::new(),
+            dl_dir: "IPTV Lecteur".into(),
+            dl_user: String::new(),
+            dl_pass: String::new(),
         }
     }
 }

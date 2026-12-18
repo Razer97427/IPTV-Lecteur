@@ -1,6 +1,7 @@
 //! Gestionnaire de téléchargements et d'enregistrements (reprise, pause, progression).
 use crate::models::now;
 use crate::store;
+use crate::storage::{self, RemoteCfg};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -41,6 +42,9 @@ pub struct DlRec {
     pub created: i64,
     #[serde(default)]
     pub record: bool,
+    /// Fichier stocké sur le partage réseau (SMB / NFS) plutôt que sur l'appareil.
+    #[serde(default)]
+    pub remote: bool,
 }
 
 pub struct Manager {
@@ -52,6 +56,32 @@ pub struct Manager {
     app: OnceLock<AppHandle>,
     slots: Arc<Semaphore>,
     limit: AtomicUsize,
+    remote: RwLock<Option<RemoteCfg>>,
+}
+
+/// Destination d'un téléchargement : fichier local ou fichier ouvert sur le partage réseau.
+enum Sink {
+    None,
+    Local(tokio::fs::File),
+    Remote(storage::Writer),
+}
+
+impl Sink {
+    async fn write(&mut self, data: &[u8]) -> Result<(), String> {
+        match self {
+            Sink::Local(f) => f.write_all(data).await.map_err(|e| e.to_string()),
+            Sink::Remote(w) => w.write(data).await,
+            Sink::None => Ok(()),
+        }
+    }
+
+    async fn finish(self) -> Result<(), String> {
+        match self {
+            Sink::Local(mut f) => f.flush().await.map_err(|e| e.to_string()),
+            Sink::Remote(w) => w.finish().await.map(|_| ()),
+            Sink::None => Ok(()),
+        }
+    }
 }
 
 fn sanitize(s: &str) -> String {
@@ -75,6 +105,11 @@ impl Manager {
         // Au redémarrage, rien ne tourne : ce qui était en cours est en pause (les enregistrements sont finalisés).
         for r in recs.values_mut() {
             if matches!(r.state.as_str(), "queued" | "downloading" | "recording") {
+                if r.record && r.remote {
+                    r.state = "done".into();
+                    r.total = r.done;
+                    continue;
+                }
                 if r.record {
                     let part = dir.join(format!("{}.part", r.file));
                     if part.exists() && std::fs::rename(&part, dir.join(&r.file)).is_ok() {
@@ -95,6 +130,7 @@ impl Manager {
             app: OnceLock::new(),
             slots: Arc::new(Semaphore::new(2)),
             limit: AtomicUsize::new(2),
+            remote: RwLock::new(None),
         })
     }
 
@@ -120,6 +156,25 @@ impl Manager {
                 });
             }
         }
+    }
+
+    /// Stockage réseau choisi dans les réglages (None = disque de l'appareil).
+    pub fn set_remote(&self, cfg: Option<RemoteCfg>) {
+        *self.remote.write().unwrap() = cfg.filter(|c| c.ok());
+    }
+
+    fn remote_cfg(&self) -> Option<RemoteCfg> {
+        self.remote.read().unwrap().clone()
+    }
+
+    /// Fichier terminé sur le partage réseau : (réglage, nom du fichier).
+    pub fn completed_remote(&self, id: &str) -> Option<(RemoteCfg, String)> {
+        let g = self.recs.lock().unwrap();
+        let r = g.get(id)?;
+        if r.state == "done" && r.remote {
+            return self.remote_cfg().map(|c| (c, r.file.clone()));
+        }
+        None
     }
 
     pub fn set_app(&self, app: AppHandle) {
@@ -153,7 +208,7 @@ impl Manager {
     pub fn completed_path(&self, id: &str) -> Option<PathBuf> {
         let g = self.recs.lock().unwrap();
         let r = g.get(id)?;
-        if r.state == "done" {
+        if r.state == "done" && !r.remote {
             let p = self.dir.join(&r.file);
             if p.exists() {
                 return Some(p);
@@ -192,6 +247,7 @@ impl Manager {
             state: "queued".into(),
             created: now(),
             record,
+            remote: self.remote_cfg().is_some(),
             ..Default::default()
         };
         self.recs.lock().unwrap().insert(id.clone(), rec.clone());
@@ -250,8 +306,19 @@ impl Manager {
     fn finish_remove(&self, id: &str) {
         let rec = self.recs.lock().unwrap().remove(id);
         if let Some(r) = rec {
-            let _ = std::fs::remove_file(self.dir.join(&r.file));
-            let _ = std::fs::remove_file(self.dir.join(format!("{}.part", r.file)));
+            if r.remote {
+                if let Some(cfg) = self.remote_cfg() {
+                    let name = r.file.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Ok(mut c) = storage::Conn::open(&cfg).await {
+                            let _ = c.remove(&name).await;
+                        }
+                    });
+                }
+            } else {
+                let _ = std::fs::remove_file(self.dir.join(&r.file));
+                let _ = std::fs::remove_file(self.dir.join(format!("{}.part", r.file)));
+            }
             self.persist();
             if let Some(app) = self.app.get() {
                 let _ = app.emit("download-removed", id.to_string());
@@ -287,8 +354,32 @@ impl Manager {
 
         let part = self.dir.join(format!("{}.part", rec.file));
         let final_path = self.dir.join(&rec.file);
-        let mut offset = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+        let remote_cfg = if rec.remote { self.remote_cfg() } else { None };
+        if rec.remote && remote_cfg.is_none() {
+            self.set_state(id, "error", "Stockage réseau non configuré (Réglages → Téléchargements)");
+            return;
+        }
         let client = self.client.read().unwrap().clone();
+
+        // destination : disque local, ou fichier ouvert directement sur le partage réseau
+        let mut offset;
+        let mut sink = if let Some(cfg) = &remote_cfg {
+            self.set_state(id, "queued", "");
+            let w = async { storage::Conn::open(cfg).await?.writer(&rec.file, !rec.record).await };
+            match w.await {
+                Ok((w, size)) => {
+                    offset = size;
+                    Sink::Remote(w)
+                }
+                Err(e) => {
+                    self.set_state(id, "error", &e);
+                    return;
+                }
+            }
+        } else {
+            offset = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+            Sink::None
+        };
 
         let mut req = client.get(&rec.url);
         if offset > 0 && !rec.record {
@@ -307,24 +398,35 @@ impl Manager {
             }
         };
         let resumed = resp.status().as_u16() == 206;
-        if !resumed {
+        if !resumed && offset > 0 {
             offset = 0; // le serveur ne gère pas la reprise : on repart de zéro
+            if let (Some(cfg), Sink::Remote(_)) = (&remote_cfg, &sink) {
+                match storage::Conn::open(cfg).await {
+                    Ok(c) => match c.writer(&rec.file, false).await {
+                        Ok((w, _)) => sink = Sink::Remote(w),
+                        Err(e) => {
+                            self.set_state(id, "error", &e);
+                            return;
+                        }
+                    },
+                    Err(e) => {
+                        self.set_state(id, "error", &e);
+                        return;
+                    }
+                }
+            }
+        }
+        if remote_cfg.is_none() {
+            offset = if resumed { offset } else { 0 };
+            match tokio::fs::OpenOptions::new().create(true).write(true).append(resumed).truncate(!resumed).open(&part).await {
+                Ok(f) => sink = Sink::Local(f),
+                Err(e) => {
+                    self.set_state(id, "error", &format!("Écriture impossible : {e}"));
+                    return;
+                }
+            }
         }
         let total = resp.content_length().map(|l| l + offset).unwrap_or(0);
-        let mut file = match tokio::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .append(resumed)
-            .truncate(!resumed)
-            .open(&part)
-            .await
-        {
-            Ok(f) => f,
-            Err(e) => {
-                self.set_state(id, "error", &format!("Écriture impossible : {e}"));
-                return;
-            }
-        };
         self.update(id, |r| {
             r.total = total;
             r.done = offset;
@@ -336,22 +438,30 @@ impl Manager {
         loop {
             match flag.load(Ordering::SeqCst) {
                 CANCEL => {
-                    drop(file);
+                    drop(sink);
                     self.finish_remove(id);
                     return;
                 }
                 PAUSE => {
-                    let _ = file.flush().await;
-                    drop(file);
+                    let remote_done = matches!(sink, Sink::Remote(_));
+                    if let Err(e) = sink.finish().await {
+                        self.set_state(id, "error", &e);
+                        return;
+                    }
                     if rec.record {
-                        let _ = tokio::fs::rename(&part, &final_path).await;
+                        if !remote_done {
+                            let _ = tokio::fs::rename(&part, &final_path).await;
+                        }
                         self.update(id, |r| {
                             r.state = "done".into();
                             r.total = done;
                             r.done = done;
                         });
                     } else {
-                        self.update(id, |r| r.state = "paused".into());
+                        self.update(id, |r| {
+                            r.state = "paused".into();
+                            r.done = done;
+                        });
                     }
                     self.persist();
                     self.emit_current(id);
@@ -361,18 +471,18 @@ impl Manager {
             }
             match tokio::time::timeout(Duration::from_secs(30), stream.next()).await {
                 Err(_) => {
-                    let _ = file.flush().await;
+                    let _ = sink.finish().await;
                     self.set_state(id, "error", "Connexion perdue (délai dépassé)");
                     return;
                 }
                 Ok(None) => break,
                 Ok(Some(Err(e))) => {
-                    let _ = file.flush().await;
+                    let _ = sink.finish().await;
                     self.set_state(id, "error", &crate::xtream::friendly(&e));
                     return;
                 }
                 Ok(Some(Ok(chunk))) => {
-                    if let Err(e) = file.write_all(&chunk).await {
+                    if let Err(e) = sink.write(&chunk).await {
                         self.set_state(id, "error", &format!("Écriture impossible : {e}"));
                         return;
                     }
@@ -386,9 +496,12 @@ impl Manager {
                 }
             }
         }
-        let _ = file.flush().await;
-        drop(file);
-        if tokio::fs::rename(&part, &final_path).await.is_err() {
+        let remote_done = matches!(sink, Sink::Remote(_));
+        if let Err(e) = sink.finish().await {
+            self.set_state(id, "error", &format!("Écriture impossible : {e}"));
+            return;
+        }
+        if !remote_done && tokio::fs::rename(&part, &final_path).await.is_err() {
             self.set_state(id, "error", "Impossible de finaliser le fichier");
             return;
         }

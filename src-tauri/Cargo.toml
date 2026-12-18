@@ -1,6 +1,6 @@
 [package]
 name = "iptv-app"
-version = "0.1.16"
+version = "0.1.17"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2024"
@@ -37,6 +37,8 @@ flate2 = "1"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 if-addrs = "0.13"
 tauri-plugin-opener = "2"
+smb = "0.13"
+nfs3_client = { version = "0.10", features = ["tokio"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

@@ -1,5 +1,6 @@
 mod commands;
 mod downloads;
+mod storage;
 mod epg;
 mod m3u;
 mod mediainfo;
@@ -48,6 +49,7 @@ pub fn run() {
             let dl = downloads::Manager::new(&dir, http.clone());
             dl.set_app(app.handle().clone());
             dl.set_limit(settings.max_downloads as usize);
+            dl.set_remote(settings.remote());
 
             let proxy_cfg = Arc::new(RwLock::new(proxy::ProxyConfig::from_settings(
                 settings.proxy_cache_mb,
@@ -144,6 +146,7 @@ pub fn run() {
             commands::check_stream,
             commands::probe_encoder,
             commands::start_download,
+            commands::test_storage,
             commands::list_downloads,
             commands::pause_download,
             commands::resume_download,

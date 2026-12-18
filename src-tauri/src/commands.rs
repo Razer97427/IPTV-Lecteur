@@ -1483,6 +1483,15 @@ pub fn start_download(
     Ok(st.dl.start(title, url, kind, logo.unwrap_or_default(), ext_final, record))
 }
 
+/// Teste le stockage réseau saisi (connexion, dossier, écriture, relecture) sans l'enregistrer.
+#[tauri::command]
+pub async fn test_storage(settings: Settings) -> Result<String, String> {
+    let cfg = settings
+        .remote()
+        .ok_or_else(|| "Renseigne le type, le serveur et le partage".to_string())?;
+    crate::storage::Conn::test(&cfg).await
+}
+
 #[tauri::command]
 pub fn list_downloads(st: St) -> Vec<DlRec> {
     st.dl.list()
@@ -1531,6 +1540,7 @@ pub fn set_settings(st: St, mut settings: Settings) -> Result<(), String> {
     settings.proxy_cache_mb = settings.proxy_cache_mb.min(512);
     settings.stall_timeout_sec = settings.stall_timeout_sec.clamp(8, 90);
     st.dl.set_limit(settings.max_downloads as usize);
+    st.dl.set_remote(settings.remote());
     *st.proxy_cfg.write().unwrap() = proxy::ProxyConfig::from_settings(settings.proxy_cache_mb, settings.hls_prefetch);
     store::save_json(&st.dir.join("settings.json"), &settings)?;
     *st.http.write().unwrap() = crate::build_client(&settings);
@@ -1620,6 +1630,7 @@ pub fn import_backup(st: St, data: String) -> Result<usize, String> {
     s.proxy_cache_mb = s.proxy_cache_mb.min(512);
     s.stall_timeout_sec = s.stall_timeout_sec.clamp(8, 90);
     st.dl.set_limit(s.max_downloads as usize);
+    st.dl.set_remote(s.remote());
     *st.proxy_cfg.write().unwrap() = proxy::ProxyConfig::from_settings(s.proxy_cache_mb, s.hls_prefetch);
     store::save_json(&st.dir.join("settings.json"), &s)?;
     *st.http.write().unwrap() = crate::build_client(&s);

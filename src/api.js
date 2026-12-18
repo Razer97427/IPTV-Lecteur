@@ -71,6 +71,7 @@ export const api = {
   checkStream: ({ kind, id, ext = null, format = null }) => invoke("check_stream", { kind, id, ext, format }),
   probeEncoder: ({ kind, id, ext = null }) => invoke("probe_encoder", { kind, id, ext }),
   startDownload: ({ kind, id, ext = null, title, logo = "" }) => invoke("start_download", { kind, id, ext, title, logo }),
+  testStorage: (settings) => invoke("test_storage", { settings }),
   listDownloads: () => invoke("list_downloads"),
   pauseDownload: (id) => invoke("pause_download", { id }),
   resumeDownload: (id) => invoke("resume_download", { id }),
