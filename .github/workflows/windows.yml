@@ -73,9 +73,9 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-      - uses: android-actions/setup-android@v3
-      - name: NDK
+      - name: SDK et NDK Android (préinstallés sur la machine GitHub)
         run: |
+          yes | sdkmanager --licenses >/dev/null || true
           sdkmanager "ndk;27.2.12479018" "platforms;android-37.0" "build-tools;36.0.0"
           echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - run: npm ci
