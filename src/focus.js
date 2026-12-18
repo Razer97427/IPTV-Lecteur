@@ -27,6 +27,30 @@ function inViewport(r) {
   return r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
 }
 
+/** Écart entre deux intervalles (0 s'ils se chevauchent) : un élément large reste « aligné » avec tout ce qui le recoupe. */
+const gap = (a1, a2, b1, b2) => Math.max(0, Math.max(a1, b1) - Math.min(a2, b2));
+
+/** Plus proche conteneur défilant verticalement (fiches, réglages, feuilles…). */
+function scroller(el) {
+  for (let e = el?.parentElement; e && e !== document.body; e = e.parentElement) {
+    if (e.classList.contains("vl")) return null; // les listes virtualisées gèrent leur défilement
+    const oy = getComputedStyle(e).overflowY;
+    if ((oy === "auto" || oy === "scroll") && e.scrollHeight > e.clientHeight + 4) return e;
+  }
+  return null;
+}
+
+/** Si le focus est sur un bouton flottant (retour…), le contenu défilant de la zone. */
+function mainScroller(root) {
+  let best = null;
+  for (const e of root.querySelectorAll("*")) {
+    if (e.classList.contains("vl") || e.scrollHeight <= e.clientHeight + 4) continue;
+    const oy = getComputedStyle(e).overflowY;
+    if ((oy === "auto" || oy === "scroll") && (!best || e.clientHeight > best.clientHeight)) best = e;
+  }
+  return best;
+}
+
 export function moveFocus(dir, root = scopeEl(), n = 1, page = false) {
   const active = document.activeElement && root.contains(document.activeElement) ? document.activeElement : null;
   const all = [...root.querySelectorAll(FOCUSABLE)].filter((el) => el !== active && visible(el) && !el.closest(".hidden, [inert]"));
@@ -52,22 +76,48 @@ export function moveFocus(dir, root = scopeEl(), n = 1, page = false) {
     const r = el.getBoundingClientRect();
     const ex = r.left + r.width / 2, ey = r.top + r.height / 2;
     let main, cross;
-    if (dir === "right") { if (r.left < a.right - 4 && ex <= cx) continue; main = Math.max(0, r.left - a.right); cross = Math.abs(ey - cy); }
-    else if (dir === "left") { if (r.right > a.left + 4 && ex >= cx) continue; main = Math.max(0, a.left - r.right); cross = Math.abs(ey - cy); }
-    else if (dir === "down") { if (r.top < a.bottom - 4 && ey <= cy) continue; main = Math.max(0, r.top - a.bottom); cross = Math.abs(ex - cx); }
-    else { if (r.bottom > a.top + 4 && ey >= cy) continue; main = Math.max(0, a.top - r.bottom); cross = Math.abs(ex - cx); }
+    if (dir === "right") { if (r.left < a.right - 4 && ex <= cx) continue; main = Math.max(0, r.left - a.right); cross = gap(a.top, a.bottom, r.top, r.bottom) * 2.2 + Math.abs(ey - cy) * 0.3; }
+    else if (dir === "left") { if (r.right > a.left + 4 && ex >= cx) continue; main = Math.max(0, a.left - r.right); cross = gap(a.top, a.bottom, r.top, r.bottom) * 2.2 + Math.abs(ey - cy) * 0.3; }
+    else if (dir === "down") { if (r.top < a.bottom - 4 && ey <= cy) continue; main = Math.max(0, r.top - a.bottom); cross = gap(a.left, a.right, r.left, r.right) * 2.2 + Math.abs(ex - cx) * 0.3; }
+    else { if (r.bottom > a.top + 4 && ey >= cy) continue; main = Math.max(0, a.top - r.bottom); cross = gap(a.left, a.right, r.left, r.right) * 2.2 + Math.abs(ex - cx) * 0.3; }
     // les éléments hors écran sont pénalisés pour préférer ce qui est visible
-    const score = main + cross * 2.2 + (inViewport(r) ? 0 : 400);
+    const score = main + cross + (inViewport(r) ? 0 : 400);
     if (score < bestScore) { bestScore = score; best = el; }
   }
-  if (!best) return false;
+  if (!best) {
+    // plus rien à focaliser dans cette direction : on fait défiler le contenu (texte, affiche, titre…)
+    let sc = (dir === "up" || dir === "down") && (scroller(active) || mainScroller(root));
+    if (sc) {
+      const d = (dir === "up" ? -1 : 1) * Math.round(sc.clientHeight * (page ? 0.9 : 0.6));
+      const before = sc.scrollTop;
+      sc.scrollTop = before + d;
+      if (sc.scrollTop !== before) return true;
+    }
+    return false;
+  }
   focusEl(best);
   return true;
 }
 
 export function focusEl(el) {
+  // à la télécommande, arriver sur un champ texte ne doit pas ouvrir le clavier (il masquerait la page) :
+  // le champ est en lecture seule jusqu'à OK
+  if (isText(el) && !el.readOnly) {
+    el.readOnly = true;
+    el._dpadRo = true;
+    el.addEventListener("blur", () => { if (el._dpadRo) { el.readOnly = false; el._dpadRo = false; } }, { once: true });
+  }
   el.focus({ preventScroll: true });
   el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "auto" });
+  // garde du contexte visible autour de l'élément (ce qui précède / suit), sinon on ne peut jamais lire le reste de la page
+  const sc = scroller(el);
+  if (sc) {
+    const sr = sc.getBoundingClientRect(), r = el.getBoundingClientRect(), m = sc.clientHeight * 0.3;
+    if (r.height < sc.clientHeight * 0.6) {
+      if (r.top < sr.top + m) sc.scrollTop -= sr.top + m - r.top;
+      else if (r.bottom > sr.bottom - m) sc.scrollTop += r.bottom - (sr.bottom - m);
+    }
+  }
 }
 
 /** Place le focus sur le premier élément utile d'une zone (ex. à l'ouverture d'une fiche). */
@@ -83,7 +133,11 @@ let rep = 0; // nombre de répétitions d'une flèche maintenue : le défilement
 
 export function initFocus() {
   const setKbd = (on) => document.body.classList.toggle("kbd", on);
-  window.addEventListener("pointerdown", () => setKbd(false), true);
+  window.addEventListener("pointerdown", (e) => {
+    setKbd(false);
+    const t = e.target;
+    if (t?._dpadRo) { t.readOnly = false; t._dpadRo = false; }
+  }, true);
   window.addEventListener("keydown", (e) => {
     const page = PAGES[e.key];
     const dir = ARROWS[e.key] || page;
@@ -100,6 +154,13 @@ export function initFocus() {
       // flèche maintenue : 1 ligne, puis 3, puis 6 par appui
       const n = !e.repeat || dir === "left" || dir === "right" ? 1 : rep < 4 ? 1 : rep < 12 ? 3 : 6;
       if (moveFocus(dir, undefined, n, Boolean(page))) e.preventDefault();
+    } else if (e.key === "Enter" && t?._dpadRo) {
+      // OK sur un champ texte : on l'ouvre à la saisie (clavier)
+      e.preventDefault();
+      t._dpadRo = false;
+      t.readOnly = false;
+      t.blur();
+      setTimeout(() => t.focus(), 60);
     } else if (e.key === "Enter" || e.key === " ") {
       setKbd(true);
       // les éléments non-boutons (cartes, lignes) se déclenchent aussi avec OK ; OK maintenu = appui long
