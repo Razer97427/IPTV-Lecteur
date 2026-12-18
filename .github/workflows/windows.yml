@@ -1,4 +1,4 @@
-name: Windows build
+name: Release (Windows, Android, macOS)
 
 on:
   push:
@@ -6,51 +6,119 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag de la release (ex. v0.1.11)'
+        description: 'Tag de la release (ex. v0.1.14)'
         required: true
 
 permissions:
   contents: write
 
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  REF: ${{ github.event.inputs.tag || github.ref }}
+
 jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Créer la release si besoin
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes
+
   windows:
+    needs: release
     runs-on: windows-latest
-    env:
-      TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
-
+          ref: ${{ env.REF }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-
       - uses: dtolnay/rust-toolchain@stable
-
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-
       - run: npm ci
-
       - name: Build (exe seul, sans installeur)
         run: npx tauri build --no-bundle
-
       - name: Renommer l'exécutable
         shell: bash
         run: cp src-tauri/target/release/iptv-app.exe IPTV-Lecteur.exe
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: IPTV-Lecteur-windows
-          path: IPTV-Lecteur.exe
-
       - name: Ajouter à la release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$TAG" IPTV-Lecteur.exe --clobber
+
+  android:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - uses: android-actions/setup-android@v3
+      - name: NDK
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --generate-notes
-          gh release upload "$TAG" IPTV-Lecteur.exe --clobber
+          sdkmanager "ndk;27.2.12479018" "platforms;android-37.0" "build-tools;36.0.0"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - run: npm ci
+      - name: Clé de signature (secrets GitHub)
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          cd src-tauri/gen/android
+          echo "$KS_B64" | base64 -d > iptv-release.keystore
+          printf 'storeFile=iptv-release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$KS_PASS" "$KEY_ALIAS" "$KEY_PASS" > keystore.properties
+      - name: Build APK signé
+        run: npx tauri android build --apk --target aarch64 armv7
+      - name: Ajouter à la release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk IPTV-Lecteur.apk
+          gh release upload "$TAG" IPTV-Lecteur.apk --clobber --repo "$GITHUB_REPOSITORY"
+
+  macos:
+    needs: release
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - name: Build DMG
+        run: npx tauri build --bundles dmg
+      - name: Ajouter à la release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp src-tauri/target/release/bundle/dmg/*.dmg IPTV-Lecteur.dmg
+          gh release upload "$TAG" IPTV-Lecteur.dmg --clobber --repo "$GITHUB_REPOSITORY"
