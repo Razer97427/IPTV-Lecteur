@@ -75,8 +75,9 @@ jobs:
           workspaces: src-tauri
       - name: SDK et NDK Android (préinstallés sur la machine GitHub)
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "ndk;27.2.12479018" "platforms;android-37.0" "build-tools;36.0.0"
+          SDKM=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -1)
+          yes | "$SDKM" --licenses >/dev/null || true
+          "$SDKM" "ndk;27.2.12479018" "platforms;android-37.0" "build-tools;36.0.0"
           echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - run: npm ci
       - name: Clé de signature (secrets GitHub)
