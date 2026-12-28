@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+
 package com.iptvlecteur.tv
 
 import android.content.SharedPreferences
@@ -23,6 +25,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
@@ -42,6 +49,13 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+/** Fond d'écran qui ne reçoit plus le focus tant qu'une fenêtre (recherche, catégories) est ouverte. */
+fun Modifier.blockedWhen(blocked: Boolean): Modifier = this.focusProperties { canFocus = !blocked }.focusGroup()
+    .focusProperties { enter = { if (blocked) FocusRequester.Cancel else FocusRequester.Default } }
+
+/** Fenêtre qui garde le focus : on n'en sort pas avec les flèches. */
+fun Modifier.trapFocus(): Modifier = this.focusProperties { exit = { FocusRequester.Cancel } }.focusGroup()
 
 /** Minuscules sans accents, pour chercher « epee » et trouver « Épée ». */
 fun norm(t: String): String = java.text.Normalizer.normalize(t, java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "").lowercase()
@@ -175,15 +189,15 @@ fun Browse(api: Xtream, kind: Kind, cat: Catalog, onOpen: (Item) -> Unit) {
     val shown = remember(cat.items, cat.cat, cat.query) { cat.visible() }
     val grid = rememberLazyGridState(cat.focusIndex)
     val first = remember { FocusRequester() }
-    LaunchedEffect(shown.isNotEmpty(), cat.query, cat.cat) { if (shown.isNotEmpty()) runCatching { first.requestFocus() } }
-    var focused by remember { mutableStateOf<Item?>(null) }
     var picker by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
+    LaunchedEffect(shown.isNotEmpty(), cat.query, cat.cat, picker, searching) { if (shown.isNotEmpty() && !picker && !searching) runCatching { first.requestFocus() } }
+    var focused by remember { mutableStateOf<Item?>(null) }
     val live = kind == Kind.LIVE
     val catName = if (cat.cat.isEmpty()) "Toutes les catégories" else cat.cats.firstOrNull { it.id == cat.cat }?.name ?: "Catégorie"
 
     Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 16.dp)) {
+        Column(Modifier.fillMaxSize().blockedWhen(picker || searching).padding(horizontal = 28.dp, vertical = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text(kind.label, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 Text(if (cat.loaded) "${shown.size} titres" else (cat.error ?: "Chargement du catalogue…"), color = Muted)
@@ -224,15 +238,22 @@ fun SearchBox(initial: String, hint: String, onClose: () -> Unit, onText: (Strin
     androidx.activity.compose.BackHandler(onBack = onClose)
     var text by remember { mutableStateOf(initial) }
     val focus = remember { FocusRequester() }
+    val ok = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    Box(Modifier.fillMaxSize().background(Color(0xE6070812)).clickable(onClick = onClose), contentAlignment = Alignment.TopCenter) {
+    Box(Modifier.fillMaxSize().background(Color(0xE6070812)).pointerInput(Unit) { detectTapGestures { onClose() } }.trapFocus(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.padding(top = 90.dp).width(640.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(hint, color = Muted, fontSize = 16.sp)
-            OutlinedTextField(text, { text = it; onText(it) }, singleLine = true, modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            val fm = androidx.compose.ui.platform.LocalFocusManager.current
+            val kb = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+            OutlinedTextField(text, { text = it; onText(it) }, singleLine = true,
+                modifier = Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent { e: androidx.compose.ui.input.key.KeyEvent ->
+                    // flèche bas : on quitte le champ vers les boutons, même si le clavier est encore affiché
+                    if (e.nativeKeyEvent.action == android.view.KeyEvent.ACTION_DOWN && e.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN) { kb?.hide(); runCatching { ok.requestFocus() }; true } else false
+                },
                 keyboardOptions = KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
-                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { onClose() }), textStyle = androidx.compose.ui.text.TextStyle(fontSize = 22.sp, color = Color.White))
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { kb?.hide(); onClose() }), textStyle = androidx.compose.ui.text.TextStyle(fontSize = 22.sp, color = Color.White))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Pill("Voir les résultats", true, onClose)
+                Box(Modifier.focusRequester(ok)) { Pill("Voir les résultats", true, onClose) }
                 Pill("Effacer", false) { text = ""; onText("") }
             }
         }
@@ -247,7 +268,7 @@ fun CategoryPicker(cat: Catalog, onClose: () -> Unit) {
     val list = remember(cat.cats, q) { val n = norm(q.trim()); cat.cats.filter { n.isEmpty() || norm(it.name).contains(n) } }
     val first = remember { FocusRequester() }
     LaunchedEffect(list.size) { if (q.isEmpty()) runCatching { first.requestFocus() } }
-    Box(Modifier.fillMaxSize().background(Color(0xF2070812)).padding(40.dp)) {
+    Box(Modifier.fillMaxSize().background(Color(0xF2070812)).pointerInput(Unit) { detectTapGestures { } }.trapFocus().padding(40.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text("Catégories", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color.White)
@@ -278,7 +299,7 @@ fun SearchScreen(api: Xtream, catalogs: Map<Kind, Catalog>, onOpen: (Kind, Item)
     val ready = kinds.all { catalogs.getValue(it).loaded }
     val results = remember(q, ready) { kinds.associateWith { catalogs.getValue(it).search(q, 40) } }
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyColumn(Modifier.fillMaxSize().blockedWhen(typing).padding(horizontal = 28.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     Text("Recherche", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
