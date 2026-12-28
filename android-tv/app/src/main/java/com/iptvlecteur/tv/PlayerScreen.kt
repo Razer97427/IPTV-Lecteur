@@ -24,7 +24,7 @@ import kotlinx.coroutines.delay
 
 /** Lecteur plein écran ExoPlayer : décodeurs de l'appareil (AC-3 / E-AC-3 compris). CH+/CH− zappent entre les chaînes. */
 @Composable
-fun PlayerScreen(url: String, title: String, zap: List<Item>?, zapIndex: Int, liveUrl: (Item) -> String) {
+fun PlayerScreen(url: String, title: String, zap: List<Item>?, zapIndex: Int, kind: Kind?, item: Item?, liveUrl: (Item) -> String) {
     val ctx = LocalContext.current
     var index by remember { mutableIntStateOf(zapIndex) }
     var name by remember { mutableStateOf(title) }
@@ -39,6 +39,8 @@ fun PlayerScreen(url: String, title: String, zap: List<Item>?, zapIndex: Int, li
             } else setMediaItem(MediaItem.fromUri(url))
             prepare()
             playWhenReady = true
+            // reprise là où on s'était arrêté
+            if (kind != null) Library.posFor(url).takeIf { it > 10_000 }?.let { seekTo(it) }
         }
     }
     DisposableEffect(Unit) {
@@ -47,7 +49,10 @@ fun PlayerScreen(url: String, title: String, zap: List<Item>?, zapIndex: Int, li
             override fun onPlaybackStateChanged(state: Int) { if (state == androidx.media3.common.Player.STATE_READY) err = null }
         }
         player.addListener(l)
-        onDispose { player.removeListener(l); player.release() }
+        onDispose {
+            if (kind != null && item != null) Library.record(kind, item, title, url, player.currentPosition, player.duration.coerceAtLeast(0))
+            player.removeListener(l); player.release()
+        }
     }
     fun zapBy(d: Int) {
         val l = zap ?: return
@@ -60,6 +65,8 @@ fun PlayerScreen(url: String, title: String, zap: List<Item>?, zapIndex: Int, li
         player.prepare()
         player.playWhenReady = true
     }
+    // position sauvegardée toutes les 15 s, au cas où l'app serait fermée pendant la lecture
+    LaunchedEffect(Unit) { while (kind != null && item != null) { delay(15_000); Library.record(kind, item, title, url, player.currentPosition, player.duration.coerceAtLeast(0)) } }
     LaunchedEffect(name, banner) { if (banner) { delay(3000); banner = false } }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
@@ -73,7 +80,7 @@ fun PlayerScreen(url: String, title: String, zap: List<Item>?, zapIndex: Int, li
             }
         }
     ) {
-        AndroidView(modifier = Modifier.fillMaxSize(), factory = { PlayerView(it).apply { this.player = player; useController = zap == null; controllerShowTimeoutMs = 4000 } })
+        AndroidView(modifier = Modifier.fillMaxSize(), factory = { PlayerView(it).apply { this.player = player; useController = true; controllerShowTimeoutMs = 4000 } })
         err?.let { Text("Lecture impossible : $it", color = Color(0xFFFFB4AB), fontSize = 18.sp, modifier = Modifier.align(Alignment.Center).background(Color(0xCC000000)).padding(16.dp)) }
         if (banner) Text(name, color = Color.White, fontSize = 22.sp, modifier = Modifier.align(Alignment.TopStart).padding(32.dp).background(Color(0x99000000)).padding(horizontal = 14.dp, vertical = 8.dp))
     }

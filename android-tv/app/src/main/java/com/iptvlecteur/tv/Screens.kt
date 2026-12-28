@@ -7,6 +7,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -105,8 +106,9 @@ private val Muted = Color(0xFFAAB0C5)
 private val Panel = Color(0xFF1B2036)
 
 /** Focus de la télécommande : léger zoom animé et liseré clair. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun Modifier.tvFocus(shape: RoundedCornerShape = RoundedCornerShape(14.dp), onFocused: (() -> Unit)? = null, zoom: Float = 1.05f, onClick: () -> Unit): Modifier {
+fun Modifier.tvFocus(shape: RoundedCornerShape = RoundedCornerShape(14.dp), onFocused: (() -> Unit)? = null, zoom: Float = 1.05f, onLongClick: (() -> Unit)? = null, onClick: () -> Unit): Modifier {
     var focused by remember { mutableStateOf(false) }
     val scale by androidx.compose.animation.core.animateFloatAsState(if (focused) zoom else 1f, androidx.compose.animation.core.tween(140), label = "focus")
     return this
@@ -114,7 +116,7 @@ fun Modifier.tvFocus(shape: RoundedCornerShape = RoundedCornerShape(14.dp), onFo
         .graphicsLayer { scaleX = scale; scaleY = scale }
         .clip(shape)
         .border(BorderStroke(if (focused) 2.5.dp else 0.dp, if (focused) Color(0xFFEDE7FF) else Color.Transparent), shape)
-        .clickable(onClick = onClick)
+        .combinedClickable(onClick = onClick, onLongClick = onLongClick)
         .focusable()
 }
 
@@ -149,11 +151,11 @@ fun LoginScreen(prefs: SharedPreferences, done: () -> Unit) {
 }
 
 @Composable
-fun MainScreen(api: Xtream, tab: Kind, setTab: (Kind) -> Unit, catalogs: Map<Kind, Catalog>, onPlayLive: (Item) -> Unit, onPlayFile: (String, String) -> Unit, onOpen: (Kind, Item) -> Unit, onLogout: () -> Unit) {
+fun MainScreen(updateAvailable: Boolean, api: Xtream, tab: Kind, setTab: (Kind) -> Unit, catalogs: Map<Kind, Catalog>, onPlayLive: (Item) -> Unit, onResume: (Hist) -> Unit, onPlayFile: (String, String) -> Unit, onOpen: (Kind, Item) -> Unit, onLogout: () -> Unit) {
     Row(Modifier.fillMaxSize()) {
         Column(Modifier.width(220.dp).fillMaxHeight().background(Brush.verticalGradient(listOf(Color(0xFF10142A), Color(0xFF080A14)))).padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.logo), contentDescription = "IPTV Lecteur", modifier = Modifier.padding(bottom = 8.dp).size(60.dp).clip(RoundedCornerShape(14.dp)))
-            Kind.entries.forEach { k -> RailItem(k.label, tab == k, icon(k)) { setTab(k) } }
+            Kind.entries.forEach { k -> RailItem(if (k == Kind.SETTINGS && updateAvailable) "Réglages  ●" else k.label, tab == k, icon(k)) { setTab(k) } }
             Spacer(Modifier.weight(1f))
             RailItem("Déconnexion", false, "🚪", onLogout)
         }
@@ -161,6 +163,8 @@ fun MainScreen(api: Xtream, tab: Kind, setTab: (Kind) -> Unit, catalogs: Map<Kin
             key(tab) {
                 when (tab) {
                     Kind.GUIDE -> GuideScreen(api, catalogs.getValue(Kind.LIVE), catalogs.getValue(Kind.GUIDE), onPlayLive)
+                    Kind.HOME -> HomeScreen(onResume, onOpen, onPlayLive)
+                    Kind.FAVS -> FavsScreen(onOpen)
                     Kind.SEARCH -> SearchScreen(api, catalogs, onOpen)
                     Kind.DOWNLOADS -> DownloadsScreen(onPlayFile)
                     Kind.SETTINGS -> SettingsScreen()
@@ -171,7 +175,7 @@ fun MainScreen(api: Xtream, tab: Kind, setTab: (Kind) -> Unit, catalogs: Map<Kin
     }
 }
 
-private fun icon(k: Kind) = when (k) { Kind.VOD -> "🎬"; Kind.SERIES -> "📺"; Kind.LIVE -> "📡"; Kind.GUIDE -> "🗓"; Kind.SEARCH -> "🔍"; Kind.DOWNLOADS -> "📥"; Kind.SETTINGS -> "🛠" }
+private fun icon(k: Kind) = when (k) { Kind.VOD -> "🎬"; Kind.SERIES -> "📺"; Kind.LIVE -> "📡"; Kind.GUIDE -> "🗓"; Kind.HOME -> "🏠"; Kind.FAVS -> "⭐"; Kind.SEARCH -> "🔍"; Kind.DOWNLOADS -> "📥"; Kind.SETTINGS -> "🛠" }
 
 @Composable
 fun RailItem(label: String, on: Boolean, ic: String = "", onClick: () -> Unit) {
@@ -209,13 +213,13 @@ fun Browse(api: Xtream, kind: Kind, cat: Catalog, onOpen: (Item) -> Unit) {
             Spacer(Modifier.height(10.dp))
             if (cat.loaded && shown.isEmpty()) Text("Aucun résultat.", color = Muted, modifier = Modifier.padding(16.dp))
             LazyVerticalGrid(
-                columns = if (live) GridCells.Adaptive(220.dp) else GridCells.Adaptive(160.dp), state = grid, contentPadding = PaddingValues(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
+                columns = if (live) GridCells.Adaptive(168.dp) else GridCells.Adaptive(118.dp), state = grid, contentPadding = PaddingValues(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f).fillMaxWidth()
             ) {
                 itemsIndexed(shown, key = { _, it -> it.id }) { i, m ->
                     val mod = if (i == cat.focusIndex.coerceAtMost(shown.size - 1)) Modifier.focusRequester(first) else Modifier
-                    ItemCard(m, live, mod, onFocused = { cat.focusIndex = i; focused = m }) { onOpen(m) }
+                    ItemCard(m, live, mod, onFocused = { cat.focusIndex = i; focused = m }, kindOf = kind) { onOpen(m) }
                 }
             }
             if (live) NowNext(api, focused)
@@ -350,14 +354,15 @@ fun Chip(label: String, on: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-fun ItemCard(m: Item, live: Boolean, modifier: Modifier, onFocused: () -> Unit, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(14.dp)
-    Box(modifier.tvFocus(shape, onFocused = onFocused, onClick = onClick).aspectRatio(if (live) 16f / 9f else 2f / 3f).background(Color(0xFF141826))) {
+fun ItemCard(m: Item, live: Boolean, modifier: Modifier, onFocused: () -> Unit, kindOf: Kind = if (live) Kind.LIVE else Kind.VOD, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    Box(modifier.tvFocus(shape, onFocused = onFocused, zoom = 1.06f, onLongClick = { Library.toggleFav(kindOf, m) }, onClick = onClick).aspectRatio(if (live) 16f / 9f else 2f / 3f).background(Color(0xFF141826))) {
         AsyncImage(model = m.icon, contentDescription = null, contentScale = if (live) ContentScale.Fit else ContentScale.Crop, modifier = Modifier.fillMaxSize().padding(if (live) 22.dp else 0.dp))
         Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xEE05060B)))).padding(start = 10.dp, end = 10.dp, top = 28.dp, bottom = 8.dp)) {
-            Text(m.name.substringAfter("| ", m.name), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(m.name.substringAfter("| ", m.name), color = Color.White, fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        if (!live && m.rating > 0) Text("★ ${"%.1f".format(m.rating)}", color = Color(0xFFFFD166), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.TopStart).padding(8.dp).background(Color(0xBB000000), RoundedCornerShape(8.dp)).padding(horizontal = 7.dp, vertical = 3.dp))
+        if (Library.isFav(kindOf, m)) Text("★", color = Color(0xFFFFD166), fontSize = 18.sp, modifier = Modifier.align(Alignment.TopEnd).padding(6.dp))
+        if (!live && m.rating > 0) Text("★ ${"%.1f".format(m.rating)}", color = Color(0xFFFFD166), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.TopStart).padding(5.dp).background(Color(0xBB000000), RoundedCornerShape(8.dp)).padding(horizontal = 7.dp, vertical = 3.dp))
     }
 }
 
@@ -379,6 +384,9 @@ fun MovieDetail(api: Xtream, m: Item, onPlay: () -> Unit, onDownload: () -> Unit
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.width(240.dp).height(52.dp).background(Accent, RoundedCornerShape(12.dp)).focusRequester(play).tvFocus(onClick = onPlay), contentAlignment = Alignment.Center) {
                         Text("▶  Lire", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                    }
+                    Box(Modifier.height(52.dp).background(Panel, RoundedCornerShape(12.dp)).tvFocus(onClick = { Library.toggleFav(Kind.VOD, m) }).padding(horizontal = 20.dp), contentAlignment = Alignment.Center) {
+                        Text(if (Library.isFav(Kind.VOD, m)) "★  Favori" else "☆  Favori", color = Color.White, fontSize = 16.sp)
                     }
                     Box(Modifier.height(52.dp).background(Panel, RoundedCornerShape(12.dp)).tvFocus(onClick = { onDownload(); queued = true }).padding(horizontal = 20.dp), contentAlignment = Alignment.Center) {
                         Text(if (queued) "✓ Dans Hors-ligne" else "⬇  Télécharger", color = Color.White, fontSize = 16.sp)
@@ -408,7 +416,10 @@ fun SeriesDetail(api: Xtream, s: Item, onPlay: (Episode) -> Unit, onDownload: (E
             AsyncImage(model = s.icon, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp)))
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(s.name, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text(s.name, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.weight(1f, fill = false))
+                Pill(if (Library.isFav(Kind.SERIES, s)) "★ Favori" else "☆ Favori", Library.isFav(Kind.SERIES, s)) { Library.toggleFav(Kind.SERIES, s) }
+            }
             val i = data?.info
             Text(listOfNotNull(i?.year?.takeIf { it.isNotEmpty() }, if (s.rating > 0) "★ ${"%.1f".format(s.rating)}" else null, i?.genre?.takeIf { it.isNotEmpty() }).joinToString("  ·  "), color = Muted)
             Text(i?.plot?.ifEmpty { null } ?: if (failed) "Impossible de charger la série." else if (data == null) "Chargement…" else "", color = Color(0xFFD5D9E8), fontSize = 15.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
@@ -535,6 +546,7 @@ fun SettingsScreen() {
     fun upd(n: StoreCfg) { cfg = n; n.save(prefs) }
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Text("Réglages", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White) }
+        item { UpdateRow() }
         item { Text("Où enregistrer les téléchargements", color = Muted) }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -571,4 +583,102 @@ fun SettingsScreen() {
 fun Field(label: String, value: String, secret: Boolean = false, onChange: (String) -> Unit) {
     OutlinedTextField(value, onChange, label = { Text(label) }, singleLine = true, modifier = Modifier.width(520.dp),
         visualTransformation = if (secret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None)
+}
+
+/** Version installée + recherche / installation d'une mise à jour. */
+@Composable
+fun UpdateRow() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var msg by remember { mutableStateOf("Version installée : ${Updater.current(ctx)}") }
+    var upd by remember { mutableStateOf<Update?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(msg, color = Muted)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Pill("🔄  Rechercher une mise à jour", false) {
+                if (busy) return@Pill
+                busy = true; msg = "Recherche en cours…"
+                scope.launch {
+                    try {
+                        val u = Updater.check(ctx); upd = u
+                        msg = if (u == null) "À jour : version ${Updater.current(ctx)}." else "Version ${u.version} disponible (installée : ${Updater.current(ctx)})."
+                    } catch (e: Exception) { msg = "Recherche impossible : ${e.message}" }
+                    busy = false
+                }
+            }
+            upd?.let { u ->
+                Pill("⬇  Installer la ${u.version}", true) {
+                    if (busy) return@Pill
+                    busy = true
+                    scope.launch {
+                        try {
+                            val f = Updater.download(ctx, u) { p -> msg = "Téléchargement… ${(p * 100).toInt()} %" }
+                            msg = if (Updater.install(ctx, f)) "Installation lancée…" else "Autorise l'installation pour cette app, puis relance « Installer »."
+                        } catch (e: Exception) { msg = "Échec : ${e.message}" }
+                        busy = false
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Row2(title: String, content: @Composable () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { Text(title, color = Muted, fontSize = 16.sp, fontWeight = FontWeight.SemiBold); content() }
+}
+
+/** Accueil : reprendre la lecture, puis les favoris. */
+@Composable
+fun HomeScreen(onResume: (Hist) -> Unit, onOpen: (Kind, Item) -> Unit, onPlayLive: (Item) -> Unit) {
+    val hist = Library.history
+    val favs = Library.favs
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        item { Text("Accueil", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White) }
+        if (hist.isEmpty() && favs.isEmpty()) item {
+            Text("Rien ici pour l'instant. Lance un film ou une série : tu pourras le reprendre ici.\nAppui long sur OK sur une affiche pour l'ajouter aux favoris.", color = Muted, fontSize = 16.sp)
+        }
+        if (hist.isNotEmpty()) item {
+            Row2("Reprendre la lecture") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(8.dp)) {
+                    items(hist.toList(), key = { it.url }) { h ->
+                        Column(Modifier.width(118.dp)) {
+                            ItemCard(h.item, false, Modifier.fillMaxWidth(), onFocused = {}, kindOf = h.kind) { onResume(h) }
+                            Box(Modifier.padding(top = 4.dp).fillMaxWidth().height(3.dp).background(Color(0xFF3A4163))) { Box(Modifier.fillMaxWidth((h.pos.toFloat() / h.dur.coerceAtLeast(1)).coerceIn(0f, 1f)).fillMaxHeight().background(Accent)) }
+                            Text(h.title.substringAfterLast(" · ", ""), color = Muted, fontSize = 10.sp, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+        for (k in listOf(Kind.VOD, Kind.SERIES, Kind.LIVE)) {
+            val l = favs.filter { it.kind == k }
+            if (l.isNotEmpty()) item(key = "f$k") {
+                Row2("Favoris · ${k.label}") {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(8.dp)) {
+                        items(l, key = { it.item.id }) { f -> ItemCard(f.item, k == Kind.LIVE, Modifier.width(if (k == Kind.LIVE) 168.dp else 118.dp), onFocused = {}, kindOf = k) { if (k == Kind.LIVE) onPlayLive(f.item) else onOpen(k, f.item) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FavsScreen(onOpen: (Kind, Item) -> Unit) {
+    val favs = Library.favs
+    val first = remember { FocusRequester() }
+    LaunchedEffect(favs.isNotEmpty()) { if (favs.isNotEmpty()) runCatching { first.requestFocus() } }
+    Column(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 16.dp)) {
+        Text("Favoris", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        Text("Appui long sur OK pour retirer un favori.", color = Muted)
+        Spacer(Modifier.height(8.dp))
+        if (favs.isEmpty()) Text("Aucun favori. Appui long sur OK sur une affiche pour en ajouter.", color = Muted)
+        LazyVerticalGrid(GridCells.Adaptive(118.dp), contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            itemsIndexed(favs.toList(), key = { _, f -> "${f.kind}${f.item.id}" }) { i, f ->
+                ItemCard(f.item, f.kind == Kind.LIVE, if (i == 0) Modifier.focusRequester(first) else Modifier, onFocused = {}, kindOf = f.kind) { onOpen(f.kind, f.item) }
+            }
+        }
+    }
 }

@@ -1,0 +1,57 @@
+name: Release Android TV (natif)
+
+# Déclenché par un tag « tv-vX.Y.Z » : compile l'APK signé de l'app native (dossier android-tv/)
+# et le joint à la release du même nom. Les tags « vX.Y.Z » restent ceux de l'app Tauri (windows.yml).
+on:
+  push:
+    tags: ['tv-v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag de la release (ex. tv-v0.2.0)'
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+      - name: Clé de signature (secrets GitHub)
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+      - name: Compiler l'APK
+        working-directory: android-tv
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          VERSION="${TAG#tv-v}"
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:assembleRelease -PappVersion="$VERSION"
+          cp app/build/outputs/apk/release/app-release.apk "../IPTV-Lecteur-TV_${VERSION}.apk"
+      - name: Publier dans la release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${TAG#tv-v}"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "IPTV Lecteur TV $VERSION" --generate-notes
+          gh release upload "$TAG" "IPTV-Lecteur-TV_${VERSION}.apk" --clobber
