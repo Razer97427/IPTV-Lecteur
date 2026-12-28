@@ -53,5 +53,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           VERSION="${TAG#tv-v}"
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "IPTV Lecteur TV $VERSION" --generate-notes
+          # --latest=false : « dernière version » reste celle de l'app Tauri, dont la mise à jour lit releases/latest
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "IPTV Lecteur TV $VERSION" --generate-notes --latest=false
           gh release upload "$TAG" "IPTV-Lecteur-TV_${VERSION}.apk" --clobber
