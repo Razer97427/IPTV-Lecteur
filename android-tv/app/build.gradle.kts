@@ -1,8 +1,17 @@
+import java.util.Properties
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+// Signature de release : mêmes clés que les secrets GitHub (ANDROID_KEYSTORE_* en CI), ou le fichier keystore.properties local.
+val ksProps = Properties().apply {
+    val f = File(System.getProperty("user.home"), "Desktop/IPTV-Lecteur-Keystore/keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+fun ks(env: String, key: String): String? = System.getenv(env) ?: ksProps.getProperty(key)
+val ksFile = ks("ANDROID_KEYSTORE_FILE", "storeFile")?.let { val a = File(it); if (a.isAbsolute) a else File(System.getProperty("user.home"), "Desktop/IPTV-Lecteur-Keystore/$it") }
 
 android {
     namespace = "com.iptvlecteur.tv"
@@ -14,12 +23,20 @@ android {
         versionCode = 1
         versionName = "0.1.0-proto"
     }
+    signingConfigs {
+        if (ksFile != null && ksFile.exists()) create("release") {
+            storeFile = ksFile
+            storePassword = ks("ANDROID_KEYSTORE_PASSWORD", "storePassword")
+            keyAlias = ks("ANDROID_KEY_ALIAS", "keyAlias")
+            keyPassword = ks("ANDROID_KEY_PASSWORD", "keyPassword")
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
     compileOptions {

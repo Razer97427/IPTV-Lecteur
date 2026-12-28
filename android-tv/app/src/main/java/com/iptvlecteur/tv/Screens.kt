@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,16 +43,47 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** Minuscules sans accents, pour chercher « epee » et trouver « Épée ». */
+fun norm(t: String): String = java.text.Normalizer.normalize(t, java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "").lowercase()
+
 /** Catalogue d'un onglet, conservé en mémoire entre les écrans. */
 class Catalog {
     var items by mutableStateOf<List<Item>>(emptyList())
+    var keys by mutableStateOf<List<String>>(emptyList())
     var cats by mutableStateOf<List<Category>>(emptyList())
     var cat by mutableStateOf("")
+    var query by mutableStateOf("")
     var loaded by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
     var focusIndex = 0
-    fun visible(): List<Item> = if (cat.isEmpty()) items else items.filter { it.cat == cat }
-    fun clear() { items = emptyList(); cats = emptyList(); cat = ""; loaded = false; error = null; focusIndex = 0 }
+    fun visible(): List<Item> {
+        val q = norm(query.trim())
+        if (cat.isEmpty() && q.isEmpty()) return items
+        val out = ArrayList<Item>()
+        for (i in items.indices) {
+            val it = items[i]
+            if ((cat.isEmpty() || it.cat == cat) && (q.isEmpty() || keys[i].contains(q))) out += it
+        }
+        return out
+    }
+    fun search(q: String, max: Int): List<Item> {
+        val n = norm(q.trim()); if (n.isEmpty()) return emptyList()
+        val out = ArrayList<Item>()
+        for (i in items.indices) if (keys[i].contains(n)) { out += items[i]; if (out.size >= max) break }
+        return out
+    }
+    suspend fun ensure(api: Xtream, kind: Kind) {
+        if (loaded) return
+        try {
+            val k = if (kind == Kind.GUIDE) Kind.LIVE else kind
+            cats = api.categories(k)
+            val list = api.items(k)
+            keys = list.map { norm(it.name) }
+            items = list
+            loaded = true
+        } catch (e: Exception) { error = e.message ?: "Erreur" }
+    }
+    fun clear() { items = emptyList(); keys = emptyList(); cats = emptyList(); cat = ""; query = ""; loaded = false; error = null; focusIndex = 0 }
 }
 
 private val Accent = Color(0xFF8B6CFF)
@@ -81,7 +113,7 @@ fun LoginScreen(prefs: SharedPreferences, done: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().padding(80.dp), verticalArrangement = Arrangement.spacedBy(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("IPTV Lecteur", fontSize = 34.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.logo), contentDescription = "IPTV Lecteur", modifier = Modifier.size(110.dp).clip(RoundedCornerShape(24.dp)))
         OutlinedTextField(server, { server = it }, label = { Text("Serveur (http://hôte:port)") }, singleLine = true, modifier = Modifier.width(520.dp))
         OutlinedTextField(user, { user = it }, label = { Text("Identifiant") }, singleLine = true, modifier = Modifier.width(520.dp))
         OutlinedTextField(pass, { pass = it }, label = { Text("Mot de passe") }, singleLine = true, visualTransformation = PasswordVisualTransformation(),
@@ -105,9 +137,8 @@ fun LoginScreen(prefs: SharedPreferences, done: () -> Unit) {
 @Composable
 fun MainScreen(api: Xtream, tab: Kind, setTab: (Kind) -> Unit, catalogs: Map<Kind, Catalog>, onPlayLive: (Item) -> Unit, onPlayFile: (String, String) -> Unit, onOpen: (Kind, Item) -> Unit, onLogout: () -> Unit) {
     Row(Modifier.fillMaxSize()) {
-        Column(Modifier.width(220.dp).fillMaxHeight().background(Brush.verticalGradient(listOf(Color(0xFF10142A), Color(0xFF080A14)))).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("IPTV", color = Accent, fontWeight = FontWeight.ExtraBold, fontSize = 26.sp, letterSpacing = 2.sp)
-            Text("LECTEUR", color = Color.White, fontWeight = FontWeight.Light, fontSize = 13.sp, letterSpacing = 6.sp, modifier = Modifier.padding(bottom = 20.dp))
+        Column(Modifier.width(220.dp).fillMaxHeight().background(Brush.verticalGradient(listOf(Color(0xFF10142A), Color(0xFF080A14)))).padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.logo), contentDescription = "IPTV Lecteur", modifier = Modifier.padding(bottom = 8.dp).size(60.dp).clip(RoundedCornerShape(14.dp)))
             Kind.entries.forEach { k -> RailItem(k.label, tab == k, icon(k)) { setTab(k) } }
             Spacer(Modifier.weight(1f))
             RailItem("Déconnexion", false, "🚪", onLogout)
@@ -116,6 +147,7 @@ fun MainScreen(api: Xtream, tab: Kind, setTab: (Kind) -> Unit, catalogs: Map<Kin
             key(tab) {
                 when (tab) {
                     Kind.GUIDE -> GuideScreen(api, catalogs.getValue(Kind.LIVE), catalogs.getValue(Kind.GUIDE), onPlayLive)
+                    Kind.SEARCH -> SearchScreen(api, catalogs, onOpen)
                     Kind.DOWNLOADS -> DownloadsScreen(onPlayFile)
                     Kind.SETTINGS -> SettingsScreen()
                     else -> Browse(api, tab, catalogs.getValue(tab)) { onOpen(tab, it) }
@@ -125,12 +157,12 @@ fun MainScreen(api: Xtream, tab: Kind, setTab: (Kind) -> Unit, catalogs: Map<Kin
     }
 }
 
-private fun icon(k: Kind) = when (k) { Kind.VOD -> "🎬"; Kind.SERIES -> "📺"; Kind.LIVE -> "📡"; Kind.GUIDE -> "🗓"; Kind.DOWNLOADS -> "📥"; Kind.SETTINGS -> "🛠" }
+private fun icon(k: Kind) = when (k) { Kind.VOD -> "🎬"; Kind.SERIES -> "📺"; Kind.LIVE -> "📡"; Kind.GUIDE -> "🗓"; Kind.SEARCH -> "🔍"; Kind.DOWNLOADS -> "📥"; Kind.SETTINGS -> "🛠" }
 
 @Composable
 fun RailItem(label: String, on: Boolean, ic: String = "", onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().background(if (on) Brush.horizontalGradient(listOf(Accent.copy(alpha = .35f), Color.Transparent)) else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)), RoundedCornerShape(12.dp))
-        .tvFocus(RoundedCornerShape(12.dp), zoom = 1.03f, onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
+        .tvFocus(RoundedCornerShape(12.dp), zoom = 1.03f, onClick = onClick).padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(ic, fontSize = 17.sp, modifier = Modifier.width(24.dp))
         Text(label, color = if (on) Color.White else Muted, fontSize = 16.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
@@ -139,44 +171,135 @@ fun RailItem(label: String, on: Boolean, ic: String = "", onClick: () -> Unit) {
 
 @Composable
 fun Browse(api: Xtream, kind: Kind, cat: Catalog, onOpen: (Item) -> Unit) {
-    LaunchedEffect(kind) {
-        if (!cat.loaded) {
-            try {
-                cat.cats = api.categories(kind)
-                cat.items = api.items(kind)
-                cat.loaded = true
-            } catch (e: Exception) { cat.error = e.message ?: "Erreur" }
-        }
-    }
-    val shown = remember(cat.items, cat.cat) { cat.visible() }
+    LaunchedEffect(kind) { cat.ensure(api, kind) }
+    val shown = remember(cat.items, cat.cat, cat.query) { cat.visible() }
     val grid = rememberLazyGridState(cat.focusIndex)
     val first = remember { FocusRequester() }
-    LaunchedEffect(shown.isNotEmpty()) { if (shown.isNotEmpty()) runCatching { first.requestFocus() } }
+    LaunchedEffect(shown.isNotEmpty(), cat.query, cat.cat) { if (shown.isNotEmpty()) runCatching { first.requestFocus() } }
     var focused by remember { mutableStateOf<Item?>(null) }
+    var picker by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(false) }
     val live = kind == Kind.LIVE
+    val catName = if (cat.cat.isEmpty()) "Toutes les catégories" else cat.cats.firstOrNull { it.id == cat.cat }?.name ?: "Catégorie"
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text(kind.label, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
-            Text(if (cat.loaded) "${shown.size} titres" else (cat.error ?: "Chargement du catalogue…"), color = Muted)
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(kind.label, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Text(if (cat.loaded) "${shown.size} titres" else (cat.error ?: "Chargement du catalogue…"), color = Muted)
+                Spacer(Modifier.weight(1f))
+                Pill("🔍  " + cat.query.ifEmpty { "Rechercher" }, cat.query.isNotEmpty()) { searching = true }
+                if (cat.query.isNotEmpty()) Pill("✕", false) { cat.query = ""; cat.focusIndex = 0 }
+                Pill("☰  " + catName.take(34), cat.cat.isNotEmpty()) { picker = true }
+            }
+            Spacer(Modifier.height(10.dp))
+            if (cat.loaded && shown.isEmpty()) Text("Aucun résultat.", color = Muted, modifier = Modifier.padding(16.dp))
+            LazyVerticalGrid(
+                columns = if (live) GridCells.Adaptive(220.dp) else GridCells.Adaptive(160.dp), state = grid, contentPadding = PaddingValues(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) {
+                itemsIndexed(shown, key = { _, it -> it.id }) { i, m ->
+                    val mod = if (i == cat.focusIndex.coerceAtMost(shown.size - 1)) Modifier.focusRequester(first) else Modifier
+                    ItemCard(m, live, mod, onFocused = { cat.focusIndex = i; focused = m }) { onOpen(m) }
+                }
+            }
+            if (live) NowNext(api, focused)
         }
-        Spacer(Modifier.height(8.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 6.dp)) {
-            item(key = "all") { Chip("Tout", cat.cat.isEmpty()) { cat.cat = ""; cat.focusIndex = 0 } }
-            items(cat.cats, key = { it.id }) { c -> Chip(c.name, cat.cat == c.id) { cat.cat = c.id; cat.focusIndex = 0 } }
-        }
-        Spacer(Modifier.height(8.dp))
-        LazyVerticalGrid(
-            columns = if (live) GridCells.Adaptive(220.dp) else GridCells.Adaptive(160.dp), state = grid, contentPadding = PaddingValues(8.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier.weight(1f).fillMaxWidth()
-        ) {
-            itemsIndexed(shown, key = { _, it -> it.id }) { i, m ->
-                val mod = if (i == cat.focusIndex.coerceAtMost(shown.size - 1)) Modifier.focusRequester(first) else Modifier
-                ItemCard(m, live, mod, onFocused = { cat.focusIndex = i; focused = m }) { onOpen(m) }
+        if (picker) CategoryPicker(cat, onClose = { picker = false })
+        if (searching) SearchBox(cat.query, "Rechercher dans ${kind.label.lowercase()}", onClose = { searching = false }) { cat.query = it; cat.focusIndex = 0 }
+    }
+}
+
+@Composable
+fun Pill(label: String, on: Boolean, onClick: () -> Unit) {
+    Box(Modifier.background(if (on) Accent else Panel, RoundedCornerShape(22.dp)).tvFocus(RoundedCornerShape(22.dp), zoom = 1.05f, onClick = onClick).padding(horizontal = 18.dp, vertical = 10.dp)) {
+        Text(label, color = Color.White, fontSize = 15.sp, maxLines = 1, fontWeight = FontWeight.Medium)
+    }
+}
+
+/** Fenêtre de saisie : le texte filtre en direct, OK/Entrée ferme le clavier puis la fenêtre. */
+@Composable
+fun SearchBox(initial: String, hint: String, onClose: () -> Unit, onText: (String) -> Unit) {
+    androidx.activity.compose.BackHandler(onBack = onClose)
+    var text by remember { mutableStateOf(initial) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    Box(Modifier.fillMaxSize().background(Color(0xE6070812)).clickable(onClick = onClose), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.padding(top = 90.dp).width(640.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(hint, color = Muted, fontSize = 16.sp)
+            OutlinedTextField(text, { text = it; onText(it) }, singleLine = true, modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                keyboardOptions = KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { onClose() }), textStyle = androidx.compose.ui.text.TextStyle(fontSize = 22.sp, color = Color.White))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Pill("Voir les résultats", true, onClose)
+                Pill("Effacer", false) { text = ""; onText("") }
             }
         }
-        if (live) NowNext(api, focused)
+    }
+}
+
+/** Liste de toutes les catégories d'un coup, avec un filtre : plus besoin de faire défiler une rangée. */
+@Composable
+fun CategoryPicker(cat: Catalog, onClose: () -> Unit) {
+    androidx.activity.compose.BackHandler(onBack = onClose)
+    var q by remember { mutableStateOf("") }
+    val list = remember(cat.cats, q) { val n = norm(q.trim()); cat.cats.filter { n.isEmpty() || norm(it.name).contains(n) } }
+    val first = remember { FocusRequester() }
+    LaunchedEffect(list.size) { if (q.isEmpty()) runCatching { first.requestFocus() } }
+    Box(Modifier.fillMaxSize().background(Color(0xF2070812)).padding(40.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text("Catégories", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                OutlinedTextField(q, { q = it }, singleLine = true, label = { Text("Filtrer") }, modifier = Modifier.width(360.dp))
+                Pill("Fermer", false, onClose)
+            }
+            LazyVerticalGrid(GridCells.Adaptive(300.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(6.dp), modifier = Modifier.weight(1f)) {
+                if (q.isEmpty()) item(key = "all") {
+                    Box(Modifier.focusRequester(first).fillMaxWidth().background(if (cat.cat.isEmpty()) Accent else Panel, RoundedCornerShape(12.dp)).tvFocus(RoundedCornerShape(12.dp), zoom = 1.03f) { cat.cat = ""; cat.focusIndex = 0; onClose() }.padding(16.dp)) { Text("Toutes les catégories", color = Color.White, fontWeight = FontWeight.SemiBold) }
+                }
+                gridItems(list, key = { it.id }) { c ->
+                    Box(Modifier.fillMaxWidth().background(if (cat.cat == c.id) Accent else Panel, RoundedCornerShape(12.dp)).tvFocus(RoundedCornerShape(12.dp), zoom = 1.03f) { cat.cat = c.id; cat.focusIndex = 0; onClose() }.padding(16.dp)) {
+                        Text(c.name, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Recherche dans les films, séries et chaînes à la fois. */
+@Composable
+fun SearchScreen(api: Xtream, catalogs: Map<Kind, Catalog>, onOpen: (Kind, Item) -> Unit) {
+    var q by remember { mutableStateOf("") }
+    var typing by remember { mutableStateOf(false) }
+    val kinds = listOf(Kind.VOD, Kind.SERIES, Kind.LIVE)
+    LaunchedEffect(Unit) { kinds.forEach { catalogs.getValue(it).ensure(api, it) } }
+    val ready = kinds.all { catalogs.getValue(it).loaded }
+    val results = remember(q, ready) { kinds.associateWith { catalogs.getValue(it).search(q, 40) } }
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Text("Recherche", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Pill("🔍  " + q.ifEmpty { "Taper pour chercher" }, q.isNotEmpty()) { typing = true }
+                    if (!ready) Text("Chargement des catalogues…", color = Muted)
+                }
+            }
+            if (q.isNotBlank()) kinds.forEach { k ->
+                val r = results.getValue(k)
+                if (r.isNotEmpty()) {
+                    item(key = "t$k") { Text("${k.label} · ${r.size}${if (r.size >= 40) "+" else ""}", color = Muted, fontSize = 16.sp) }
+                    item(key = "r$k") {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(8.dp)) {
+                            items(r, key = { it.id }) { m -> ItemCard(m, k == Kind.LIVE, Modifier.width(if (k == Kind.LIVE) 220.dp else 150.dp), onFocused = {}) { onOpen(k, m) } }
+                        }
+                    }
+                }
+            }
+            if (q.isNotBlank() && ready && results.values.all { it.isEmpty() }) item { Text("Aucun résultat.", color = Muted) }
+        }
+        if (typing) SearchBox(q, "Films, séries et chaînes", onClose = { typing = false }) { q = it }
     }
 }
 
@@ -297,7 +420,7 @@ fun GuideScreen(api: Xtream, live: Catalog, guide: Catalog, onPlay: (Item) -> Un
     var status by remember { mutableStateOf("Chargement du guide…") }
     LaunchedEffect(Unit) {
         try {
-            if (!live.loaded) { live.cats = api.categories(Kind.LIVE); live.items = api.items(Kind.LIVE); live.loaded = true }
+            live.ensure(api, Kind.LIVE)
             val wanted = live.items.map { it.epg }.filter { it.isNotEmpty() }.toHashSet()
             data = api.guide(wanted) { status = "Chargement du guide… $it programmes" }
             if (data!!.isEmpty()) status = "Le fournisseur ne propose pas de guide."
