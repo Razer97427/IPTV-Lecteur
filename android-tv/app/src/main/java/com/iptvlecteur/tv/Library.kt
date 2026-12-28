@@ -65,7 +65,8 @@ object Library {
         save()
     }
 
-    fun removeHist(url: String) { history.removeAll { it.url == url }; save() }
+    /** Retire une lecture de « Reprendre » (pour une série : tous ses épisodes en cours). */
+    fun removeHist(h: Hist) { history.removeAll { it.kind == h.kind && it.item.id == h.item.id }; save() }
 
     fun json(i: Item): JSONObject = JSONObject().put("id", i.id).put("name", i.name).put("icon", i.icon).put("rating", i.rating.toDouble()).put("ext", i.ext).put("cat", i.cat).put("epg", i.epg).put("archive", i.archive)
     fun item(o: JSONObject) = Item(o.getInt("id"), o.getString("name"), o.optString("icon"), o.optDouble("rating", 0.0).toFloat(), o.optString("ext", "mp4"), o.optString("cat"), o.optString("epg"), archive = o.optInt("archive"))

@@ -107,7 +107,7 @@ fun ItemMenuHost(onOpen: (Kind, Item) -> Unit, onProgramme: (Item) -> Unit) {
             add(Act(if (Library.isLater(k, i)) "✓  Retirer de « Plus tard »" else "🕒  Voir plus tard") { Library.toggleLater(k, i) })
             add(Act("Ouvrir la fiche") { onOpen(k, i) })
         }
-        t.hist?.let { h -> add(Act("✕  Retirer de la reprise") { Library.removeHist(h.url) }) }
+        t.hist?.let { h -> add(Act("✕  Retirer de la reprise") { Library.removeHist(h) }) }
     }
     MenuBox(cleanTitle(i.name), acts = acts) { ItemMenu.target = null }
 }

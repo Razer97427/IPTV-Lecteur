@@ -15,7 +15,7 @@ object Tmdb {
     private const val KEY = "431a8708161bcd1f1fbe7536137e61ed"
     private const val IMG = "https://image.tmdb.org/t/p/"
 
-    data class More(val plot: String, val backdrop: String, val year: String, val genre: String, val trailer: String, val similar: List<String>)
+    data class More(val plot: String, val backdrop: String, val year: String, val genre: String, val trailer: String, /** Pour chaque œuvre proche : ses titres possibles (français, original). */ val similar: List<List<String>>)
 
     private val http = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build()
     private val cache = java.util.Collections.synchronizedMap(object : LinkedHashMap<String, More>(16, .75f, true) {
@@ -48,7 +48,7 @@ object Tmdb {
                     year = o.optString("release_date").ifEmpty { o.optString("first_air_date") }.take(4),
                     genre = o.optJSONArray("genres")?.let { a -> (0 until a.length()).joinToString(", ") { a.getJSONObject(it).optString("name") } }.orEmpty(),
                     trailer = trailer,
-                    similar = (list("recommendations", names) + list("similar", names)).flatten().distinct(),
+                    similar = (list("recommendations", names) + list("similar", names)).distinct(),
                 )
             }?.also { cache[key] = it }
         } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
@@ -64,10 +64,14 @@ object Tmdb {
         return (ok.firstOrNull { year.isNotEmpty() && y(it) == year } ?: ok.firstOrNull { year.isEmpty() })?.optInt("id")
     }
 
-    /** Fiche du fournisseur complétée seulement si le résumé ou le fond manque. */
+    // mots très courants : suffisant pour savoir si un résumé est en français
+    private val FR = Regex("\\b(le|la|les|des|une|et|est|dans|qui|pour|son|sa|ses|avec|du)\\b", RegexOption.IGNORE_CASE)
+    private fun french(t: String) = FR.findAll(t).count() * 12 >= t.split(' ').size
+
+    /** Fiche du fournisseur, complétée si le résumé ou le fond manque, ou si le résumé n'est pas en français. */
     suspend fun fill(kind: Kind, item: Item, i: Info): Info {
-        if (i.plot.isNotBlank() && i.backdrop.startsWith("http")) return i
+        if (i.plot.isNotBlank() && french(i.plot) && i.backdrop.startsWith("http")) return i
         val m = find(kind, item, i) ?: return i
-        return i.copy(plot = i.plot.ifBlank { m.plot }, backdrop = if (i.backdrop.startsWith("http")) i.backdrop else m.backdrop, year = i.year.ifEmpty { m.year }, genre = i.genre.ifEmpty { m.genre })
+        return i.copy(plot = if (i.plot.isBlank() || (m.plot.isNotBlank() && !french(i.plot))) m.plot else i.plot, backdrop = if (i.backdrop.startsWith("http")) i.backdrop else m.backdrop, year = i.year.ifEmpty { m.year }, genre = i.genre.ifEmpty { m.genre })
     }
 }

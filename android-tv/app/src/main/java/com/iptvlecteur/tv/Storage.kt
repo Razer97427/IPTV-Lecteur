@@ -19,11 +19,15 @@ import java.util.EnumSet
 
 /** Où enregistrer les téléchargements. store = "local" | "smb" | "nfs". */
 data class StoreCfg(val store: String = "local", val host: String = "", val share: String = "", val dir: String = "IPTV Lecteur", val user: String = "", val pass: String = "") {
-    val remote get() = store == "smb" || store == "nfs"
+    val network get() = store == "smb" || store == "nfs"
+    /** Partage choisi mais sans adresse : on enregistre sur l'appareil plutôt que d'échouer. */
+    val remote get() = network && host.isNotBlank() && share.isNotBlank()
 
     fun save(p: SharedPreferences) = p.edit().putString("store", store).putString("host", host).putString("share", share).putString("dir", dir).putString("user", user).putString("pass", pass).apply()
 
     companion object {
+        /** Change quand le stockage est réglé depuis le téléphone ou une sauvegarde, pour rafraîchir l'écran Réglages. */
+        val rev = androidx.compose.runtime.mutableIntStateOf(0)
         fun load(ctx: Context): StoreCfg {
             val p = ctx.getSharedPreferences("storage", Context.MODE_PRIVATE)
             return StoreCfg(p.getString("store", "local")!!, p.getString("host", "")!!, p.getString("share", "")!!, p.getString("dir", "IPTV Lecteur")!!, p.getString("user", "")!!, p.getString("pass", "")!!)

@@ -70,9 +70,10 @@ private fun language(code: String): String {
  * Film : gauche/droite avancent ou reculent, OK affiche les commandes, haut ouvre les options.
  */
 @Composable
-fun PlayerScreen(api: Xtream, url: String, title: String, zap: List<Item>?, zapIndex: Int, kind: Kind?, item: Item?, fromStart: Boolean, onEnded: () -> Unit, onNext: () -> Unit) {
+fun PlayerScreen(api: Xtream, url: String, title: String, zap: List<Item>?, zapIndex: Int, kind: Kind?, item: Item?, fromStart: Boolean, startAt: Long, onEnded: () -> Unit, onNext: () -> Unit) {
     val ctx = LocalContext.current
     val live = zap != null
+    val retry = live || startAt > 0
     var index by remember { mutableIntStateOf(zapIndex) }
     var name by remember { mutableStateOf(title) }
     var banner by remember { mutableIntStateOf(1) } // augmente à chaque affichage du bandeau
@@ -101,6 +102,7 @@ fun PlayerScreen(api: Xtream, url: String, title: String, zap: List<Item>?, zapI
             } else setMediaItem(MediaItem.fromUri(url))
             prepare()
             playWhenReady = true
+            if (startAt > 0) seekTo(startAt)
             // reprise là où on s'était arrêté
             if (kind != null && !fromStart) Library.posFor(url).takeIf { it > 10_000 }?.let { seekTo(it) }
         }
@@ -127,7 +129,8 @@ fun PlayerScreen(api: Xtream, url: String, title: String, zap: List<Item>?, zapI
     }
     // coupure du direct : on relance tout seul, cinq fois au plus
     LaunchedEffect(err) {
-        if (err != null && live && tries < 5) { tries++; delay(1500L * tries); player.seekToDefaultPosition(); player.prepare() }
+        // replay : le serveur répond parfois 502 le temps de se mettre en route ; on reprend au même endroit
+        if (err != null && retry && tries < 5) { tries++; delay(1500L * tries); if (live) player.seekToDefaultPosition(); player.prepare() }
     }
     LaunchedEffect(index) { if (live) { delay(8000); zap?.getOrNull(index)?.let { Library.touchLive(it) } } }
     // position sauvegardée toutes les 15 s, au cas où l'app serait fermée pendant la lecture
@@ -202,7 +205,7 @@ fun PlayerScreen(api: Xtream, url: String, title: String, zap: List<Item>?, zapI
             v.subtitleView?.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * Prefs.subSize / 100f)
         })
         err?.let { e ->
-            val t = if (live && tries < 5) "Flux interrompu, nouvelle tentative…" else "Lecture impossible : ${e.cause?.message ?: e.message ?: e.errorCodeName}"
+            val t = if (retry && tries < 5) "Flux interrompu, nouvelle tentative…" else "Lecture impossible : ${e.cause?.message ?: e.message ?: e.errorCodeName}"
             Text(t, color = Color(0xFFFFB4AB), fontSize = 18.sp, modifier = Modifier.align(Alignment.Center).background(Color(0xCC000000), RoundedCornerShape(10.dp)).padding(16.dp))
         }
         if (seek.isNotEmpty()) Text(seek, color = Color.White, fontSize = 24.sp, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 60.dp).background(Color(0xB3000000), RoundedCornerShape(12.dp)).padding(horizontal = 20.dp, vertical = 10.dp))

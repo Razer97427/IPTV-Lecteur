@@ -29,6 +29,9 @@ data class SeriesInfo(val info: Info, val seasons: Map<Int, List<Episode>>)
 data class Programme(val title: String, val start: Long, val stop: Long, val desc: String,
     /** Heure de début telle que le serveur l'écrit (dans son fuseau) : c'est elle que demande le replay. */ val raw: String = "", val archive: Boolean = false)
 
+/** Avance prise sur le début d'un replay (ms). */
+const val REPLAY_LEAD = 120_000L
+
 class Xtream(server: String, private val user: String, private val pass: String) {
     private val base = server.trim().trimEnd('/').let { if (it.startsWith("http")) it else "http://$it" }
     private val http = OkHttpClient.Builder()
@@ -158,7 +161,8 @@ class Xtream(server: String, private val user: String, private val pass: String)
                     id = e.optString("id").toIntOrNull() ?: continue,
                     season = key.toIntOrNull() ?: 0,
                     num = e.optInt("episode_num"),
-                    title = e.optString("title"),
+                    // « Série - S01E02 - Titre » → « Titre »
+                    title = e.optString("title").let { t -> t.replace(Regex("^.*S\\d+\\s*E\\d+\\s*[-:.]?\\s*", RegexOption.IGNORE_CASE), "").ifBlank { "Épisode ${e.optInt("episode_num")}" } },
                     ext = e.optString("container_extension", "mp4"),
                     plot = inf?.optString("plot").orEmpty(),
                     duration = inf?.optString("duration").orEmpty(),
@@ -235,10 +239,18 @@ class Xtream(server: String, private val user: String, private val pass: String)
 
     val credPath = "/${enc(user)}/${enc(pass)}/"
 
-    /** Replay d'une émission. ts : un seul fichier, pour l'enregistrer. */
+    /**
+     * Replay d'une émission, avec une marge avant et après (les horaires glissent souvent de quelques minutes).
+     * HLS pour regarder (durée connue, avance rapide) ; ts : un seul fichier, pour télécharger.
+     * Le premier morceau HLS est parfois refusé (502) : la lecture commence après, voir REPLAY_LEAD.
+     */
     fun replayUrl(c: Item, p: Programme, ts: Boolean = false): String {
-        val start = p.raw.take(10) + ":" + p.raw.drop(11).take(5).replace(':', '-')
-        val min = (p.stop - p.start + 59) / 60
+        val utc = java.util.TimeZone.getTimeZone("UTC")
+        val from = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).apply { timeZone = utc }.parse(p.raw)!!
+        val start = java.text.SimpleDateFormat("yyyy-MM-dd:HH-mm", java.util.Locale.US).apply { timeZone = utc }.format(java.util.Date(from.time - REPLAY_LEAD))
+        // émission en cours : on ne demande pas ce qui n'a pas encore été diffusé
+        val end = minOf(p.stop + 300, System.currentTimeMillis() / 1000 - 60)
+        val min = ((end - p.start) / 60 + REPLAY_LEAD / 60_000).coerceAtLeast(3)
         return "$base/timeshift$credPath$min/$start/${c.id}.${if (ts) "ts" else "m3u8"}"
     }
     fun liveTsUrl(c: Item) = "$base/live$credPath${c.id}.ts"

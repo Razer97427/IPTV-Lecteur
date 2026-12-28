@@ -45,6 +45,8 @@ fun ProgrammeScreen(api: Xtream, ch: Item, onLive: () -> Unit, onReplay: (Progra
     LaunchedEffect(l.isNotEmpty()) { if (l.isNotEmpty()) { st.scrollToItem((cur - 1).coerceAtLeast(0)); delay(80); runCatching { f.requestFocus() } } }
     val hour = remember { SimpleDateFormat("HH:mm", Locale.FRANCE) }
     val day = remember { SimpleDateFormat("EEEE d MMMM", Locale.FRANCE) }
+    // le serveur ne marque les émissions « replay » qu'un jour plus tard, alors qu'elles sont déjà disponibles
+    fun replay(p: Programme) = ch.archive > 0 && p.stop <= now && (p.archive || p.start > now - ch.archive * 86_400L)
     fun d(p: Programme) = day.format(Date(p.start * 1000)).replaceFirstChar { it.uppercase() }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -67,11 +69,11 @@ fun ProgrammeScreen(api: Xtream, ch: Item, onLive: () -> Unit, onReplay: (Progra
                     Row((if (i == cur) Modifier.focusRequester(f) else Modifier).fillMaxWidth().background(if (on) Accent.copy(alpha = .35f) else Panel, s).tvFocus(s, zoom = 1.01f) { menu = p }.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         Text(hour.format(Date(p.start * 1000)), color = Color.White, fontSize = 15.sp, modifier = Modifier.width(52.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(p.title, color = if (p.stop > now || p.archive) Color.White else Muted, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(p.title, color = if (p.stop > now || replay(p)) Color.White else Muted, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (p.desc.isNotEmpty()) Text(p.desc, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         val plan = Plans.of(ch, p)
-                        val tag = when { plan?.rec == true -> "⏺ Programmé"; plan != null -> "🔔 Rappel"; on -> "En cours"; p.archive -> "↺ Replay"; else -> "" }
+                        val tag = when { plan?.rec == true -> "⏺ Programmé"; plan != null -> "🔔 Rappel"; on && Downloads.recs.any { it.state == "recording" && it.title == Plans.recTitle(p.title, ch) } -> "⏺ En cours"; on -> "En cours"; replay(p) -> "↺ Replay"; else -> "" }
                         if (tag.isNotEmpty()) Text(tag, color = Color(0xFF45D6F5), fontSize = 13.sp)
                     }
                 }
@@ -86,7 +88,7 @@ fun ProgrammeScreen(api: Xtream, ch: Item, onLive: () -> Unit, onReplay: (Progra
                 add(Act("▶  Regarder en direct", onLive))
                 if (ch.archive > 0) add(Act("↺  Reprendre depuis le début") { onReplay(p) })
             }
-            if (p.stop <= now && p.archive) {
+            if (replay(p)) {
                 add(Act("▶  Regarder le replay") { onReplay(p) })
                 add(Act("⬇  Télécharger le replay") { Downloads.start("${p.title} · ${cleanTitle(ch.name)}", api.replayUrl(ch, p, ts = true), ch.icon, "ts"); msg = "Ajouté dans Hors-ligne." })
             }
@@ -94,7 +96,8 @@ fun ProgrammeScreen(api: Xtream, ch: Item, onLive: () -> Unit, onReplay: (Progra
                 if (plan != null) add(Act(if (plan.rec) "✕  Annuler l'enregistrement" else "✕  Annuler le rappel") { Plans.remove(ctx, plan.id); msg = "Annulé." })
                 else {
                     if (!on) add(Act("🔔  Me le rappeler") { Plans.add(ctx, ch, p, false); msg = "Rappel programmé une minute avant." })
-                    add(Act(if (on) "⏺  Enregistrer jusqu'à la fin" else "⏺  Enregistrer") { Plans.add(ctx, ch, p, true); msg = if (on) "Enregistrement lancé : voir Hors-ligne." else "Enregistrement programmé. La télé doit rester branchée." })
+                    if (on && Downloads.recs.any { it.state == "recording" && it.title == Plans.recTitle(p.title, ch) }) add(Act("⏺  Enregistrement en cours") {})
+                    else add(Act(if (on) "⏺  Enregistrer jusqu'à la fin" else "⏺  Enregistrer") { Plans.add(ctx, ch, p, true); msg = if (on) "Enregistrement lancé : voir Hors-ligne." else "Enregistrement programmé. Laisse la télé allumée : en veille, Android coupe le réseau." })
                 }
             }
             if (isEmpty()) add(Act("Fermer") {})

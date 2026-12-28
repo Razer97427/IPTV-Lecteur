@@ -107,7 +107,7 @@ class PhoneServer(private val ctx: Context, private val onMsg: (String) -> Unit)
                     val cfg = StoreCfg(if (f["store"] == "smb") "smb" else "nfs", f["host"].orEmpty(), f["share"].orEmpty(), f["dir"].orEmpty().ifEmpty { "IPTV Lecteur" }, f["user"].orEmpty(), f["pass"].orEmpty())
                     if (cfg.host.isEmpty() || cfg.share.isEmpty()) error("Remplis l'adresse et le partage")
                     RemoteStore(cfg).use { it.test() }
-                    onMain { cfg.save(StoreCfg.prefs(ctx)) }
+                    onMain { cfg.save(StoreCfg.prefs(ctx)); StoreCfg.rev.intValue++ }
                     "Stockage réseau enregistré, test réussi"
                 }
                 "restaurer" -> onMain { Backup.import(ctx, text) }

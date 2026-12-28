@@ -125,10 +125,10 @@ class Catalog {
 
     private var titles: Map<String, Item>? = null
     /** Éléments du catalogue qui portent l'un de ces titres, dans l'ordre demandé. */
-    suspend fun byTitles(names: List<String>, max: Int): List<Item> = withContext(Dispatchers.Default) {
+    suspend fun byTitles(works: List<List<String>>, max: Int): List<Item> = withContext(Dispatchers.Default) {
         val l = items
         val m = titles ?: HashMap<String, Item>(l.size * 2).also { h -> l.forEach { h.putIfAbsent(norm(cleanTitle(it.name)), it) } }.also { titles = it }
-        names.asSequence().mapNotNull { m[norm(it)] }.distinctBy { it.id }.take(max).toList()
+        works.asSequence().mapNotNull { w -> w.firstNotNullOfOrNull { m[norm(it)] } }.distinctBy { it.id }.take(max).toList()
     }
 
     /** À rappeler quand le contrôle parental ou les catégories masquées / épinglées changent. */

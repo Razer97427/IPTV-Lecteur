@@ -26,7 +26,7 @@ sealed interface Route {
     data object Profiles : Route
     data class Programme(val ch: Item, val back: Route) : Route
     /** Lecture : un film, un épisode ou une chaîne (liste + position pour le zapping). */
-    data class Play(val back: Route, val title: String, val url: String, val zap: List<Item>? = null, val zapIndex: Int = 0, val kind: Kind? = null, val item: Item? = null, val fromStart: Boolean = false) : Route
+    data class Play(val back: Route, val title: String, val url: String, val zap: List<Item>? = null, val zapIndex: Int = 0, val kind: Kind? = null, val item: Item? = null, val fromStart: Boolean = false, val startAt: Long = 0) : Route
 }
 
 /** Reprise demandée depuis l'écran d'accueil d'Android TV. */
@@ -57,6 +57,13 @@ class MainActivity : ComponentActivity() {
     }
     private fun readIntent(i: android.content.Intent?) { i?.getStringExtra("resume")?.let { pendingResume = it to i.getStringExtra("profile").orEmpty() } }
     override fun onNewIntent(intent: android.content.Intent) { super.onNewIntent(intent); setIntent(intent); readIntent(intent) }
+    /** Dans une grille, Compose garde le premier « Retour » pour lui (il retire juste la sélection) : on le traite nous-mêmes. Le lecteur gère le sien. */
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        val inPlayer = generateSequence<Any>(currentFocus) { (it as? android.view.View)?.parent }.any { it is androidx.media3.ui.PlayerView }
+        if (event.keyCode != android.view.KeyEvent.KEYCODE_BACK || inPlayer) return super.dispatchKeyEvent(event)
+        if (event.action == android.view.KeyEvent.ACTION_UP && !event.isCanceled) onBackPressedDispatcher.onBackPressed()
+        return true
+    }
     override fun onStart() { super.onStart(); Plans.foreground = true }
     override fun onStop() { Plans.foreground = false; super.onStop() }
 }
@@ -120,7 +127,7 @@ fun App() {
     }
     // reprises proposées sur l'écran d'accueil d'Android TV ; on attend les catalogues pour ne pas y montrer une catégorie masquée
     val ready = catalogs.getValue(Kind.VOD).loaded && catalogs.getValue(Kind.SERIES).loaded
-    val shownHist = if (!ready || !Prefs.watchNext) emptyList() else Library.history.filter { catalogs[it.kind]?.isHidden(it.item) != true }
+    val shownHist = if (!ready || !Prefs.watchNext) emptyList() else Library.history.filter { catalogs[it.kind]?.isHidden(it.item) != true }.distinctBy { it.kind to it.item.id }
     androidx.compose.runtime.LaunchedEffect(ready, Prefs.watchNext, shownHist.map { it.url to it.pos / 60_000 }) { if (ready || !Prefs.watchNext) { kotlinx.coroutines.delay(2000); WatchNext.sync(ctx.applicationContext, shownHist) } }
     androidx.compose.runtime.LaunchedEffect(pendingResume) {
         val (mark, prof) = pendingResume ?: return@LaunchedEffect
@@ -138,12 +145,12 @@ fun App() {
             if (api != null && Profiles.active != null) BackHandler { route = Route.Main }
             ProfilesScreen(onPick = { enter(it) }, onLogin = { route = Route.Login(it) })
         }
-        Route.Main -> MainScreen(updateFound, home, { route = movie(Route.Main, it) }, api!!, tab, { tab = it }, catalogs,
+        Route.Main -> { if (tab != Kind.HOME) BackHandler { tab = Kind.HOME }; MainScreen(updateFound, home, { route = movie(Route.Main, it) }, api!!, tab, { tab = it }, catalogs,
             onPlayLive = { route = live(it) },
             onResume = { h -> route = Route.Play(Route.Main, h.title, h.url, kind = h.kind, item = h.item) },
             onPlayFile = { title, url -> route = Route.Play(Route.Main, title, url) },
             onOpen = { kind, item -> open(kind, item) },
-            onProfiles = { route = Route.Profiles })
+            onProfiles = { route = Route.Profiles }) }
         is Route.Detail -> {
             BackHandler { route = r.back }
             androidx.compose.runtime.key(r) {
@@ -153,12 +160,12 @@ fun App() {
         }
         is Route.Programme -> {
             BackHandler { route = r.back }
-            ProgrammeScreen(api!!, r.ch, onLive = { route = live(r.ch, r) }, onReplay = { p -> route = Route.Play(r, "${p.title} · ${cleanTitle(r.ch.name)}", api!!.replayUrl(r.ch, p)) })
+            ProgrammeScreen(api!!, r.ch, onLive = { route = live(r.ch, r) }, onReplay = { p -> route = Route.Play(r, "${p.title} · ${cleanTitle(r.ch.name)}", api!!.replayUrl(r.ch, p), startAt = REPLAY_LEAD) })
         }
         is Route.Play -> {
             BackHandler { route = r.back }
             androidx.compose.runtime.key(r) {
-                PlayerScreen(api!!, r.url, r.title, r.zap, r.zapIndex, r.kind, r.item, r.fromStart, onEnded = { next(r, true) }, onNext = { next(r, false) })
+                PlayerScreen(api!!, r.url, r.title, r.zap, r.zapIndex, r.kind, r.item, r.fromStart, r.startAt, onEnded = { next(r, true) }, onNext = { next(r, false) })
             }
         }
     }

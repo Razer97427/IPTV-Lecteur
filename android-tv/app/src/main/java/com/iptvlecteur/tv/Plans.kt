@@ -44,6 +44,7 @@ object Plans {
         p.edit().putString("list", JSONArray().also { a -> list.forEach { a.put(JSONObject().put("id", it.id).put("rec", it.rec).put("profile", it.profile).put("ch", Library.json(it.ch)).put("title", it.title).put("start", it.start).put("stop", it.stop)) } }.toString()).apply()
     }
 
+    fun recTitle(title: String, ch: Item) = "$title · ${cleanTitle(ch.name)}"
     fun of(ch: Item, x: Programme) = list.firstOrNull { it.ch.id == ch.id && it.start == x.start && it.profile == Profiles.activeId }
 
     fun add(ctx: Context, ch: Item, x: Programme, rec: Boolean) {
@@ -128,7 +129,7 @@ class RecordService : Service() {
         }
         wake?.acquire(left + 60_000); wifi?.acquire()
         running++
-        Downloads.record("${o.getString("title")} · ${cleanTitle(ch.name)}", prof.api().liveTsUrl(ch), ch.icon, stop) { if (--running == 0) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() } }
+        Downloads.record(Plans.recTitle(o.getString("title"), ch), prof.api().liveTsUrl(ch), ch.icon, stop) { if (--running == 0) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() } }
         return START_NOT_STICKY
     }
 

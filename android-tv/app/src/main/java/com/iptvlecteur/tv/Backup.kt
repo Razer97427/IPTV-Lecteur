@@ -54,7 +54,7 @@ object Backup {
         o.optJSONObject("settings")?.let { Prefs.import(it) }
         o.optJSONObject("storage")?.let { s ->
             val cur = StoreCfg.load(ctx)
-            if (cur.host.isEmpty() && s.optString("host").isNotEmpty()) StoreCfg(s.optString("store", "local"), s.optString("host"), s.optString("share"), s.optString("dir"), s.optString("user")).save(StoreCfg.prefs(ctx))
+            if (cur.host.isEmpty() && s.optString("host").isNotEmpty()) StoreCfg(s.optString("store", "local"), s.optString("host"), s.optString("share"), s.optString("dir"), s.optString("user")).save(StoreCfg.prefs(ctx)).also { StoreCfg.rev.intValue++ }
         }
         Profiles.active?.let { Library.open(ctx, it) }
         return "$count profil(s) restauré(s)." + if (need > 0) " Il faudra ressaisir le mot de passe de l'abonnement." else ""

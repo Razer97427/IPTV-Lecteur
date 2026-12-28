@@ -74,8 +74,9 @@ fun Modifier.tvFocus(shape: RoundedCornerShape = RoundedCornerShape(14.dp), onFo
         .graphicsLayer { scaleX = scale; scaleY = scale }
         .clip(shape)
         .border(BorderStroke(if (focused) 2.5.dp else 0.dp, if (focused) Color(0xFFEDE7FF) else Color.Transparent), shape)
+        // une seule cible de focus, sélectionnable même après un clic à la souris ou au doigt (sinon le liseré disparaît)
+        .focusProperties { canFocus = true }
         .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-        .focusable()
 }
 
 @Composable
@@ -250,34 +251,45 @@ fun CategoryPicker(cat: Catalog, onClose: () -> Unit) {
     val list = remember(cat.cats, q) { val n = norm(q.trim()); cat.cats.filter { n.isEmpty() || norm(it.name).contains(n) } }
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    // une catégorie masquée, réaffichée ou épinglée change de place : la sélection passe à sa voisine au lieu de sortir de la fenêtre
+    val next = remember { FocusRequester() }
+    var nextId by remember { mutableStateOf("") }
+    val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     fun pick(id: String) { cat.cat = id; cat.focusIndex = 0; onClose() }
     Box(Modifier.fillMaxSize().background(Color(0xF2070812)).pointerInput(Unit) { detectTapGestures { } }.trapFocus().padding(40.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text("Catégories", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                OutlinedTextField(q, { q = it }, singleLine = true, label = { Text("Filtrer") }, modifier = Modifier.width(260.dp))
-                if (cat.hiddenCats.isNotEmpty() || showHidden) Pill(if (showHidden) "Cacher les masquées" else "Masquées (${cat.hiddenCats.size})", showHidden) { showHidden = !showHidden }
+                OutlinedTextField(q, { q = it }, singleLine = true, label = { Text("Filtrer") }, modifier = Modifier.width(220.dp))
+                if (cat.hiddenCats.isNotEmpty() || showHidden) Pill(if (showHidden) "Cacher" else "Masquées (${cat.hiddenCats.size})", showHidden) { showHidden = !showHidden }
                 Pill("Fermer", false, onClose)
             }
             Text("Appui long sur une catégorie : l'épingler en tête ou la masquer partout.", color = Muted, fontSize = 13.sp)
-            LazyVerticalGrid(GridCells.Adaptive(300.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(6.dp), modifier = Modifier.weight(1f)) {
+            LazyVerticalGrid(GridCells.Adaptive(300.dp), state = grid, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(6.dp), modifier = Modifier.weight(1f)) {
                 if (q.isEmpty()) item(key = "all") {
                     Box(Modifier.focusRequester(first).fillMaxWidth().background(if (cat.cat.isEmpty()) Accent else Panel, RoundedCornerShape(12.dp)).tvFocus(RoundedCornerShape(12.dp), zoom = 1.03f) { pick("") }.padding(14.dp)) { Text("Toutes les catégories", color = Color.White, fontWeight = FontWeight.SemiBold) }
                 }
-                gridItems(list, key = { it.id }) { c ->
-                    Box(Modifier.fillMaxWidth().background(if (cat.cat == c.id) Accent else Panel, RoundedCornerShape(12.dp)).tvFocus(RoundedCornerShape(12.dp), zoom = 1.03f, onLongClick = { menu = c }) { pick(c.id) }.padding(14.dp)) {
-                        Text((if (Library.isPinned(cat.kind, c.id)) "📌  " else "") + c.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
                 if (showHidden) gridItems(cat.hiddenCats, key = { "h" + it.id }) { c ->
                     Box(Modifier.fillMaxWidth().background(Color(0xFF10131F), RoundedCornerShape(12.dp)).tvFocus(RoundedCornerShape(12.dp), zoom = 1.03f) { menu = c }.padding(14.dp)) { Text("Masquée  ·  " + c.name, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                }
+                gridItems(list, key = { it.id }) { c ->
+                    Box((if (c.id == nextId) Modifier.focusRequester(next) else Modifier).fillMaxWidth().background(if (cat.cat == c.id) Accent else Panel, RoundedCornerShape(12.dp)).tvFocus(RoundedCornerShape(12.dp), zoom = 1.03f, onLongClick = { menu = c }) { pick(c.id) }.padding(14.dp)) {
+                        Text((if (Library.isPinned(cat.kind, c.id)) "📌  " else "") + c.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
     }
     menu?.let { c ->
         val hid = Library.isCatHidden(cat.kind, c.id)
-        fun done() { scope.launch { cat.reapply() } }
+        fun done() {
+            val i = list.indexOfFirst { it.id == c.id }
+            nextId = if (i < 0) "" else (list.getOrNull(i + 1) ?: list.getOrNull(i - 1))?.id.orEmpty()
+            scope.launch {
+                cat.reapply(); kotlinx.coroutines.delay(150)
+                if (nextId.isEmpty() || runCatching { next.requestFocus() }.isFailure) { grid.scrollToItem(0); kotlinx.coroutines.delay(50); runCatching { first.requestFocus() } }
+            }
+        }
         MenuBox(c.name, acts = buildList {
             if (!hid) add(Act(if (Library.isPinned(cat.kind, c.id)) "Ne plus épingler" else "📌  Épingler en tête") { Library.togglePin(cat.kind, c.id); done() })
             add(Act(if (hid) "Réafficher cette catégorie" else "Masquer cette catégorie") { Library.toggleHidden(cat.kind, c.id); done() })
@@ -636,7 +648,7 @@ fun DownloadsScreen(onPlayFile: (String, String) -> Unit) {
 fun SettingsScreen(api: Xtream, catalogs: Map<Kind, Catalog>) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val prefs = remember { StoreCfg.prefs(ctx) }
-    var cfg by remember { mutableStateOf(StoreCfg.load(ctx)) }
+    var cfg by remember(StoreCfg.rev.intValue) { mutableStateOf(StoreCfg.load(ctx)) }
     var msg by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -658,7 +670,8 @@ fun SettingsScreen(api: Xtream, catalogs: Map<Kind, Catalog>) {
                 Chip("Partage NFS", cfg.store == "nfs") { upd(cfg.copy(store = "nfs")) }
             }
         }
-        if (cfg.remote) {
+        if (cfg.network && !cfg.remote) item { Text("Tant que l'adresse et le dossier ne sont pas remplis, les téléchargements vont dans la mémoire de l'appareil.", color = Color(0xFFFFD166), fontSize = 13.sp) }
+        if (cfg.network) {
             val nfs = cfg.store == "nfs"
             item { Field("Adresse du serveur (ex. 192.168.1.10)", cfg.host) { upd(cfg.copy(host = it)) } }
             item { Field(if (nfs) "Dossier exporté (ex. /volume1/media)" else "Nom du partage", cfg.share) { upd(cfg.copy(share = it)) } }

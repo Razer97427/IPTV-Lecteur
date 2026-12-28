@@ -45,8 +45,12 @@ class HomeState {
     var catalogRows by mutableStateOf<List<HomeRow>>(emptyList())
     var spot by mutableStateOf<Spot?>(null)
     var lastKey = ""
+    /** À l'affiche : un film récent au hasard parmi les six derniers. */
+    fun feature() { catalogRows.firstOrNull { it.kind == Kind.VOD }?.items?.take(6)?.randomOrNull()?.let { spot = Spot(Kind.VOD, it, tag = "À l'affiche") } }
     fun clear() { rows.clear(); catalogRows = emptyList(); spot = null; lastKey = "" }
 }
+
+private fun histKey(h: Hist) = "hist:${h.kind}:${h.item.id}"
 
 fun hms(ms: Long): String {
     val s = ms / 1000
@@ -108,7 +112,7 @@ fun HomeScreen(
     }
 
     fun ok(k: Kind, i: Item) = catalogs[k]?.isHidden(i) != true
-    val hist = Library.history.filter { ok(it.kind, it.item) }
+    val hist = Library.history.filter { ok(it.kind, it.item) }.distinctBy { it.kind to it.item.id } // une série : son dernier épisode
     val favs = Library.favs.filter { ok(it.kind, it.item) }
     val rows = buildList {
         fun fav(k: Kind, t: String) { val l = favs.filter { it.kind == k }.map { it.item }; if (l.isNotEmpty()) add(HomeRow("fav-$k", t, k, l)) }
@@ -124,8 +128,11 @@ fun HomeScreen(
 
     // à l'affiche : un film récent au hasard parmi les six derniers
     LaunchedEffect(st.catalogRows) {
-        if (st.spot == null) st.catalogRows.firstOrNull { it.kind == Kind.VOD }?.items?.take(6)?.randomOrNull()?.let { st.spot = Spot(Kind.VOD, it, tag = "À l'affiche") }
+        if (st.spot == null) st.feature()
     }
+
+    // les rangées arrivent l'une après l'autre : tant qu'on n'est pas descendu dans la liste, on reste tout en haut
+    LaunchedEffect(rows.map { it.id }, hist.isNotEmpty()) { if (st.lastKey.isEmpty()) st.list.scrollToItem(0) }
 
     val play = remember { FocusRequester() }
     val restore = remember { FocusRequester() }
@@ -138,6 +145,11 @@ fun HomeScreen(
         if (!placed) runCatching { play.requestFocus() }
     }
 
+    // la lecture sélectionnée vient d'être retirée : on revient au bandeau, plutôt que de perdre la sélection
+    val gone = st.lastKey.startsWith("hist:") && hist.none { histKey(it) == st.lastKey }
+    val scope = rememberCoroutineScope() // hors de l'effet : « gone » repasse à faux aussitôt, ce qui annulerait l'attente
+    LaunchedEffect(gone) { if (gone) { st.lastKey = ""; st.feature(); scope.launch { delay(300); runCatching { play.requestFocus() } } } }
+
     Column(Modifier.fillMaxSize()) {
         Banner(api, st.spot, vod.error ?: series.error, play, onResume, onOpen, onPlayLive, onPlayMovie) { placed = true; st.lastKey = "" }
         LazyColumn(state = st.list, modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -145,7 +157,7 @@ fun HomeScreen(
                 RowTitle("Reprendre la lecture", "appui long : options")
                 LazyRow(state = st.rows.getOrPut("hist") { LazyListState() }, horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                     itemsIndexed(hist, key = { _, h -> h.url }) { _, h ->
-                        val key = "hist:${h.url}"
+                        val key = histKey(h)
                         Column(Modifier.width(CARD)) {
                             ItemCard(h.item, false, (if (key == st.lastKey) Modifier.focusRequester(restore) else Modifier).fillMaxWidth(),
                                 onFocused = { placed = true; st.lastKey = key; st.spot = Spot(h.kind, h.item, h, "Reprendre") }, kindOf = h.kind, onLong = { ItemMenu.open(h.kind, h.item, h) }) { onResume(h) }
