@@ -99,7 +99,7 @@ fun LoginScreen(prefs: SharedPreferences, done: () -> Unit) {
 }
 
 @Composable
-fun MainScreen(api: Xtream, tab: Kind, setTab: (Kind) -> Unit, catalogs: Map<Kind, Catalog>, onOpen: (Kind, Item) -> Unit, onLogout: () -> Unit) {
+fun MainScreen(api: Xtream, tab: Kind, setTab: (Kind) -> Unit, catalogs: Map<Kind, Catalog>, onPlayLive: (Item) -> Unit, onPlayFile: (String, String) -> Unit, onOpen: (Kind, Item) -> Unit, onLogout: () -> Unit) {
     Row(Modifier.fillMaxSize()) {
         Column(Modifier.width(200.dp).fillMaxHeight().background(Color(0xFF0C0F1A)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("IPTV Lecteur", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.padding(bottom = 16.dp))
@@ -108,7 +108,13 @@ fun MainScreen(api: Xtream, tab: Kind, setTab: (Kind) -> Unit, catalogs: Map<Kin
             RailItem("Déconnexion", false, onLogout)
         }
         Box(Modifier.weight(1f).fillMaxHeight()) {
-            key(tab) { Browse(api, tab, catalogs.getValue(tab)) { onOpen(tab, it) } }
+            key(tab) {
+                when (tab) {
+                    Kind.GUIDE -> GuideScreen(api, catalogs.getValue(Kind.LIVE), catalogs.getValue(Kind.GUIDE), onPlayLive)
+                    Kind.DOWNLOADS -> DownloadsScreen(onPlayFile)
+                    else -> Browse(api, tab, catalogs.getValue(tab)) { onOpen(tab, it) }
+                }
+            }
         }
     }
 }
@@ -200,7 +206,7 @@ fun ItemCard(m: Item, live: Boolean, modifier: Modifier, onFocused: () -> Unit, 
 }
 
 @Composable
-fun MovieDetail(api: Xtream, m: Item, onPlay: () -> Unit) {
+fun MovieDetail(api: Xtream, m: Item, onPlay: () -> Unit, onDownload: () -> Unit) {
     var info by remember { mutableStateOf<Info?>(null) }
     LaunchedEffect(m.id) { info = try { api.vodInfo(m.id) } catch (e: Exception) { null } }
     val play = remember { FocusRequester() }
@@ -213,8 +219,14 @@ fun MovieDetail(api: Xtream, m: Item, onPlay: () -> Unit) {
                 Text(m.name, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 val i = info
                 Text(listOfNotNull(i?.year?.takeIf { it.isNotEmpty() }, if (m.rating > 0) "★ ${"%.1f".format(m.rating)}" else null, i?.duration?.takeIf { it.isNotEmpty() }, i?.genre?.takeIf { it.isNotEmpty() }).joinToString("  ·  "), color = Muted)
-                Box(Modifier.width(240.dp).height(52.dp).background(Accent, RoundedCornerShape(12.dp)).focusRequester(play).tvFocus(onClick = onPlay), contentAlignment = Alignment.Center) {
-                    Text("▶  Lire", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                var queued by remember { mutableStateOf(false) }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(Modifier.width(240.dp).height(52.dp).background(Accent, RoundedCornerShape(12.dp)).focusRequester(play).tvFocus(onClick = onPlay), contentAlignment = Alignment.Center) {
+                        Text("▶  Lire", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                    }
+                    Box(Modifier.height(52.dp).background(Panel, RoundedCornerShape(12.dp)).tvFocus(onClick = { onDownload(); queued = true }).padding(horizontal = 20.dp), contentAlignment = Alignment.Center) {
+                        Text(if (queued) "✓ Dans Hors-ligne" else "⬇  Télécharger", color = Color.White, fontSize = 16.sp)
+                    }
                 }
                 Text(i?.plot?.ifEmpty { null } ?: if (i == null) "Chargement…" else "Pas de description.", color = Color(0xFFD5D9E8), fontSize = 16.sp, maxLines = 8, overflow = TextOverflow.Ellipsis)
                 if (!i?.director.isNullOrEmpty()) Text("Réalisateur : ${i!!.director}", color = Muted, fontSize = 14.sp)
@@ -225,7 +237,7 @@ fun MovieDetail(api: Xtream, m: Item, onPlay: () -> Unit) {
 }
 
 @Composable
-fun SeriesDetail(api: Xtream, s: Item, onPlay: (Episode) -> Unit) {
+fun SeriesDetail(api: Xtream, s: Item, onPlay: (Episode) -> Unit, onDownload: (Episode) -> Unit) {
     var data by remember { mutableStateOf<SeriesInfo?>(null) }
     var failed by remember { mutableStateOf(false) }
     var season by remember { mutableIntStateOf(-1) }
@@ -250,11 +262,106 @@ fun SeriesDetail(api: Xtream, s: Item, onPlay: (Episode) -> Unit) {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                 items(eps, key = { it.id }) { e ->
                     val mod = if (e == eps.first()) Modifier.focusRequester(firstEp) else Modifier
-                    Column(mod.fillMaxWidth().background(Panel, RoundedCornerShape(10.dp)).tvFocus(RoundedCornerShape(10.dp)) { onPlay(e) }.padding(12.dp)) {
-                        Text("${e.num}. ${e.title}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val sub = listOf(e.duration, e.plot).filter { it.isNotEmpty() }.joinToString(" · ")
-                        if (sub.isNotEmpty()) Text(sub, color = Muted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(mod.weight(1f).background(Panel, RoundedCornerShape(10.dp)).tvFocus(RoundedCornerShape(10.dp)) { onPlay(e) }.padding(12.dp)) {
+                            Text("${e.num}. ${e.title}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val sub = listOf(e.duration, e.plot).filter { it.isNotEmpty() }.joinToString(" · ")
+                            if (sub.isNotEmpty()) Text(sub, color = Muted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        var queued by remember(e.id) { mutableStateOf(false) }
+                        Box(Modifier.background(Panel, RoundedCornerShape(10.dp)).tvFocus(RoundedCornerShape(10.dp), onClick = { onDownload(e); queued = true }).padding(horizontal = 16.dp, vertical = 14.dp)) {
+                            Text(if (queued) "✓" else "⬇", color = Color.White, fontSize = 16.sp)
+                        }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun GuideScreen(api: Xtream, live: Catalog, guide: Catalog, onPlay: (Item) -> Unit) {
+    var data by remember { mutableStateOf<Map<String, List<Programme>>?>(null) }
+    var status by remember { mutableStateOf("Chargement du guide…") }
+    LaunchedEffect(Unit) {
+        try {
+            if (!live.loaded) { live.cats = api.categories(Kind.LIVE); live.items = api.items(Kind.LIVE); live.loaded = true }
+            val wanted = live.items.map { it.epg }.filter { it.isNotEmpty() }.toHashSet()
+            data = api.guide(wanted) { status = "Chargement du guide… $it programmes" }
+            if (data!!.isEmpty()) status = "Le fournisseur ne propose pas de guide."
+        } catch (e: Exception) { status = e.message ?: "Guide indisponible" }
+    }
+    val shown = remember(live.items, live.cat, data) { live.visible().filter { data?.containsKey(it.epg) == true } }
+    val fmt = remember { SimpleDateFormat("HH:mm", Locale.FRANCE) }
+    val first = remember { FocusRequester() }
+    LaunchedEffect(shown.isNotEmpty()) { if (shown.isNotEmpty()) runCatching { first.requestFocus() } }
+    Column(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text("Guide TV", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            Text(if (data == null || data!!.isEmpty()) status else "${shown.size} chaînes avec programmes", color = Muted)
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 6.dp)) {
+            item(key = "all") { Chip("Tout", live.cat.isEmpty()) { live.cat = "" } }
+            items(live.cats, key = { it.id }) { c -> Chip(c.name, live.cat == c.id) { live.cat = c.id } }
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+            items(shown, key = { it.id }) { ch ->
+                val list = data!![ch.epg].orEmpty()
+                val now = System.currentTimeMillis() / 1000
+                val cur = list.firstOrNull { it.start <= now && it.stop > now }
+                val nxt = list.firstOrNull { it.start >= (cur?.stop ?: now) }
+                val mod = if (ch == shown.first()) Modifier.focusRequester(first) else Modifier
+                Row(mod.fillMaxWidth().background(Panel, RoundedCornerShape(10.dp)).tvFocus(RoundedCornerShape(10.dp)) { onPlay(ch) }.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    AsyncImage(model = ch.icon, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.width(72.dp).height(44.dp))
+                    Column(Modifier.width(200.dp)) { Text(ch.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    Column(Modifier.weight(1f)) {
+                        if (cur != null) {
+                            Text("${fmt.format(Date(cur.start * 1000))}–${fmt.format(Date(cur.stop * 1000))}  ${cur.title}", color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Box(Modifier.fillMaxWidth().height(3.dp).background(Color(0xFF3A4163))) { Box(Modifier.fillMaxWidth(((now - cur.start).toFloat() / (cur.stop - cur.start).coerceAtLeast(1)).coerceIn(0f, 1f)).fillMaxHeight().background(Accent)) }
+                        } else Text("Pas de programme en cours", color = Muted, fontSize = 14.sp)
+                        if (nxt != null) Text("${fmt.format(Date(nxt.start * 1000))}  ${nxt.title}", color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DownloadsScreen(onPlayFile: (String, String) -> Unit) {
+    val recs = Downloads.recs
+    fun mb(b: Long) = "%.0f Mo".format(b / 1048576.0)
+    Column(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 16.dp)) {
+        Text("Hors-ligne", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        Text("Enregistrés sur cet appareil.", color = Muted)
+        Spacer(Modifier.height(12.dp))
+        if (recs.isEmpty()) Text("Aucun téléchargement. Ouvre un film ou un épisode et choisis « Télécharger ».", color = Muted)
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(recs.toList(), key = { it.id }) { r ->
+                Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(10.dp)).padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(r.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val st = when (r.state) {
+                            "done" -> "Terminé · ${mb(r.done)}"
+                            "downloading" -> "${mb(r.done)}${if (r.total > 0) " / ${mb(r.total)}" else ""}"
+                            "paused" -> "En pause · ${mb(r.done)}"
+                            "error" -> "Erreur : ${r.error}"
+                            else -> "En attente…"
+                        }
+                        Text(st, color = Muted, fontSize = 13.sp)
+                        if (r.state == "downloading" && r.total > 0) Box(Modifier.padding(top = 6.dp).fillMaxWidth().height(4.dp).background(Color(0xFF3A4163))) { Box(Modifier.fillMaxWidth((r.done.toFloat() / r.total).coerceIn(0f, 1f)).fillMaxHeight().background(Accent)) }
+                    }
+                    val label = when (r.state) { "done" -> "▶ Lire"; "downloading", "queued" -> "⏸ Pause"; else -> "↻ Reprendre" }
+                    Box(Modifier.background(Accent, RoundedCornerShape(10.dp)).tvFocus(RoundedCornerShape(10.dp), onClick = {
+                        when (r.state) {
+                            "done" -> onPlayFile(r.title, android.net.Uri.fromFile(Downloads.fileOf(r)).toString())
+                            "downloading", "queued" -> Downloads.pause(r.id)
+                            else -> Downloads.resume(r.id)
+                        }
+                    }).padding(horizontal = 16.dp, vertical = 10.dp)) { Text(label, color = Color.White, fontSize = 14.sp) }
+                    Box(Modifier.background(Color(0xFF5A2A35), RoundedCornerShape(10.dp)).tvFocus(RoundedCornerShape(10.dp), onClick = { Downloads.remove(r.id) }).padding(horizontal = 16.dp, vertical = 10.dp)) { Text("Supprimer", color = Color.White, fontSize = 14.sp) }
                 }
             }
         }

@@ -29,6 +29,7 @@ sealed interface Route {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Downloads.init(applicationContext)
         val prefs = getSharedPreferences("creds", Context.MODE_PRIVATE)
         // pour les essais : adb shell am start ... --es server .. --es user .. --es pass ..
         intent?.let { i ->
@@ -58,6 +59,11 @@ fun App(prefs: android.content.SharedPreferences) {
     when (val r = route) {
         Route.Login -> LoginScreen(prefs) { api = saved(); route = Route.Main }
         Route.Main -> MainScreen(api!!, tab, { tab = it }, catalogs,
+            onPlayLive = { item ->
+                val list = catalogs.getValue(Kind.LIVE).visible().ifEmpty { catalogs.getValue(Kind.LIVE).items }
+                route = Route.Play(Route.Main, item.name, api!!.liveUrl(item), list, list.indexOfFirst { it.id == item.id }.coerceAtLeast(0))
+            },
+            onPlayFile = { title, url -> route = Route.Play(Route.Main, title, url) },
             onOpen = { kind, item ->
                 if (kind == Kind.LIVE) {
                     val list = catalogs.getValue(Kind.LIVE).visible()
@@ -67,8 +73,8 @@ fun App(prefs: android.content.SharedPreferences) {
             onLogout = { prefs.edit().clear().apply(); catalogs.values.forEach { it.clear() }; api = null; route = Route.Login })
         is Route.Detail -> {
             BackHandler { route = Route.Main }
-            if (r.kind == Kind.VOD) MovieDetail(api!!, r.item) { route = Route.Play(r, r.item.name, api!!.movieUrl(r.item)) }
-            else SeriesDetail(api!!, r.item) { ep -> route = Route.Play(r, "${r.item.name} · S${ep.season}E${ep.num}", api!!.episodeUrl(ep)) }
+            if (r.kind == Kind.VOD) MovieDetail(api!!, r.item, onPlay = { route = Route.Play(r, r.item.name, api!!.movieUrl(r.item)) }, onDownload = { Downloads.start(r.item.name, api!!.movieUrl(r.item), r.item.icon, r.item.ext) })
+            else SeriesDetail(api!!, r.item, onPlay = { ep -> route = Route.Play(r, "${r.item.name} · S${ep.season}E${ep.num}", api!!.episodeUrl(ep)) }, onDownload = { ep -> Downloads.start("${r.item.name} S${ep.season}E${ep.num}", api!!.episodeUrl(ep), r.item.icon, ep.ext) })
         }
         is Route.Play -> {
             BackHandler { route = r.back }

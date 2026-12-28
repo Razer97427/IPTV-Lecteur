@@ -12,10 +12,10 @@ import java.io.InputStreamReader
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
-enum class Kind(val label: String) { VOD("Films"), SERIES("Séries"), LIVE("Chaînes") }
+enum class Kind(val label: String) { VOD("Films"), SERIES("Séries"), LIVE("Chaînes"), GUIDE("Guide TV"), DOWNLOADS("Hors-ligne") }
 
 /** Un film, une série ou une chaîne (champs minimaux : un catalogue peut compter des dizaines de milliers d'entrées). */
-data class Item(val id: Int, val name: String, val icon: String, val rating: Float, val ext: String, val cat: String)
+data class Item(val id: Int, val name: String, val icon: String, val rating: Float, val ext: String, val cat: String, val epg: String = "")
 
 data class Category(val id: String, val name: String)
 
@@ -54,8 +54,8 @@ class Xtream(server: String, private val user: String, private val pass: String)
         ui.optString("status", "")
     }
 
-    private fun catAction(k: Kind) = when (k) { Kind.VOD -> "get_vod_categories"; Kind.SERIES -> "get_series_categories"; Kind.LIVE -> "get_live_categories" }
-    private fun listAction(k: Kind) = when (k) { Kind.VOD -> "get_vod_streams"; Kind.SERIES -> "get_series"; Kind.LIVE -> "get_live_streams" }
+    private fun catAction(k: Kind) = when (k) { Kind.VOD -> "get_vod_categories"; Kind.SERIES -> "get_series_categories"; else -> "get_live_categories" }
+    private fun listAction(k: Kind) = when (k) { Kind.VOD -> "get_vod_streams"; Kind.SERIES -> "get_series"; else -> "get_live_streams" }
 
     suspend fun categories(k: Kind): List<Category> = get(url(catAction(k))) { s ->
         val out = ArrayList<Category>()
@@ -83,7 +83,7 @@ class Xtream(server: String, private val user: String, private val pass: String)
         JsonReader(InputStreamReader(s, "UTF-8")).use { r ->
             r.beginArray()
             while (r.hasNext()) {
-                var id = 0; var name = ""; var icon = ""; var rating = 0f; var ext = ""; var cat = ""
+                var id = 0; var name = ""; var icon = ""; var rating = 0f; var ext = ""; var cat = ""; var epg = ""
                 r.beginObject()
                 while (r.hasNext()) when (r.nextName()) {
                     "stream_id", "series_id" -> id = r.str().toIntOrNull() ?: 0
@@ -92,10 +92,11 @@ class Xtream(server: String, private val user: String, private val pass: String)
                     "rating" -> rating = r.str().toFloatOrNull() ?: 0f
                     "container_extension" -> ext = r.str()
                     "category_id" -> cat = r.str()
+                    "epg_channel_id" -> epg = r.str()
                     else -> r.skipValue()
                 }
                 r.endObject()
-                if (id != 0) out += Item(id, name, icon, rating, ext.ifEmpty { "mp4" }.intern(), cat.intern())
+                if (id != 0) out += Item(id, name, icon, rating, ext.ifEmpty { "mp4" }.intern(), cat.intern(), epg)
             }
             r.endArray()
         }
@@ -150,6 +151,50 @@ class Xtream(server: String, private val user: String, private val pass: String)
         }
     }
 
+    /**
+     * Guide XMLTV du fournisseur, lu en flux : on ne garde que les programmes des chaînes demandées
+     * entre « maintenant − 1 h » et « maintenant + 10 h ».
+     */
+    suspend fun guide(wanted: Set<String>, onProgress: (Int) -> Unit = {}): Map<String, List<Programme>> =
+        get("$base/xmltv.php?username=${enc(user)}&password=${enc(pass)}") { s ->
+            val now = System.currentTimeMillis() / 1000
+            val from = now - 3600; val to = now + 10 * 3600
+            val out = HashMap<String, ArrayList<Programme>>()
+            val p = android.util.Xml.newPullParser()
+            // certains serveurs font précéder le XML d'un BOM UTF-8 : le parseur le refuse
+            val bin = java.io.BufferedInputStream(s, 8192)
+            bin.mark(3)
+            val head = ByteArray(3)
+            val got = bin.read(head)
+            if (!(got == 3 && head[0] == 0xEF.toByte() && head[1] == 0xBB.toByte() && head[2] == 0xBF.toByte())) bin.reset()
+            p.setInput(InputStreamReader(bin, "UTF-8"))
+            var ev = p.eventType
+            var kept = 0
+            while (ev != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                if (ev == org.xmlpull.v1.XmlPullParser.START_TAG && p.name == "programme") {
+                    val ch = p.getAttributeValue(null, "channel") ?: ""
+                    val st = xmltvTime(p.getAttributeValue(null, "start"))
+                    val en = xmltvTime(p.getAttributeValue(null, "stop"))
+                    var title = ""; var desc = ""
+                    val keep = ch in wanted && en > from && st < to
+                    // lit jusqu'à la fin de <programme>
+                    var depth = 1
+                    while (depth > 0) {
+                        ev = p.next()
+                        if (ev == org.xmlpull.v1.XmlPullParser.START_TAG) {
+                            depth++
+                            if (keep && p.name == "title" && title.isEmpty()) title = p.nextText().also { depth-- }
+                            else if (keep && p.name == "desc" && desc.isEmpty()) desc = p.nextText().also { depth-- }
+                        } else if (ev == org.xmlpull.v1.XmlPullParser.END_TAG) depth--
+                    }
+                    if (keep) { out.getOrPut(ch) { ArrayList() } += Programme(title, st, en, desc); if (++kept % 500 == 0) onProgress(kept) }
+                }
+                ev = p.next()
+            }
+            out.values.forEach { it.sortBy { x -> x.start } }
+            out
+        }
+
     private fun b64(s: String) = try { String(Base64.decode(s, Base64.DEFAULT), Charsets.UTF_8) } catch (e: Exception) { s }
 
     fun movieUrl(m: Item) = "$base/movie/${enc(user)}/${enc(pass)}/${m.id}.${m.ext}"
@@ -162,4 +207,20 @@ private fun JsonReader.str(): String = when (peek()) {
     JsonToken.STRING, JsonToken.NUMBER -> nextString()
     JsonToken.BOOLEAN -> nextBoolean().toString()
     else -> { skipValue(); "" }
+}
+
+/** « 20261228180000 +0100 » → secondes depuis 1970. */
+internal fun xmltvTime(t: String?): Long {
+    if (t == null || t.length < 14) return 0
+    fun n(a: Int, b: Int) = t.substring(a, b).toIntOrNull() ?: 0
+    val c = java.util.GregorianCalendar(java.util.TimeZone.getTimeZone("UTC"))
+    c.clear()
+    c.set(n(0, 4), n(4, 6) - 1, n(6, 8), n(8, 10), n(10, 12), n(12, 14))
+    var off = 0L
+    val z = t.substring(14).trim()
+    if (z.length >= 5 && (z[0] == '+' || z[0] == '-')) {
+        off = ((z.substring(1, 3).toIntOrNull() ?: 0) * 3600 + (z.substring(3, 5).toIntOrNull() ?: 0) * 60).toLong()
+        if (z[0] == '-') off = -off
+    }
+    return c.timeInMillis / 1000 - off
 }
