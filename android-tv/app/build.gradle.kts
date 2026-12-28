@@ -21,7 +21,7 @@ android {
         minSdk = 24
         targetSdk = 36
         // la version vient du tag GitHub (-PappVersion=0.2.0) ; versionCode = major*10000 + minor*100 + patch
-        val v = (project.findProperty("appVersion") as String?) ?: "0.3.0"
+        val v = (project.findProperty("appVersion") as String?) ?: "0.4.0"
         val n = v.split(".").map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
         versionCode = n.getOrElse(0) { 0 } * 10000 + n.getOrElse(1) { 0 } * 100 + n.getOrElse(2) { 0 }
         versionName = v
@@ -64,6 +64,8 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")
+    implementation("com.google.zxing:core:3.5.3")
+    implementation("androidx.tvprovider:tvprovider:1.1.0")
     implementation("com.hierynomus:smbj:0.14.0")
     implementation("com.emc.ecs:nfs-client:1.0.3")
     implementation("org.slf4j:slf4j-android:1.7.36")

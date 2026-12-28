@@ -44,6 +44,9 @@ class Catalog {
     var error by mutableStateOf<String?>(null)
     var updatedAt by mutableStateOf(0L)
     var focusIndex = 0
+    var kind = Kind.VOD; private set
+    /** Catégories masquées par l'utilisateur (pas celles du contrôle parental), pour pouvoir les réafficher. */
+    var hiddenCats by mutableStateOf<List<Category>>(emptyList())
 
     private class Data(val cats: List<Category>, val items: List<Item>, val at: Long)
     private var data: Data? = null
@@ -88,6 +91,7 @@ class Catalog {
 
     private suspend fun load(ctx: Context, api: Xtream, kind: Kind, force: Boolean, gen: Int) {
         error = null
+        this.kind = kind
         val file = File(ctx.filesDir, "cat_${api.id}_${kind.name}.bin")
         if (!force) withContext(Dispatchers.IO) { runCatching { read(file) }.getOrNull() }?.let { if (gen == generation) show(it, gen) }
         if (!force && loaded && System.currentTimeMillis() - updatedAt < 6 * 3600_000L) return
@@ -104,30 +108,41 @@ class Catalog {
 
     private suspend fun show(d: Data, gen: Int) {
         val hide = Prefs.hideAdult
-        class View(val hidden: Set<String>, val cats: List<Category>, val items: List<Item>, val keys: List<String>)
+        class View(val hidden: Set<String>, val cats: List<Category>, val items: List<Item>, val keys: List<String>, val mine: List<Category>)
+        val k = kind; val pins = Library.pins.keys.toSet(); val masked = Library.hiddenCats.keys.toSet()
         val v = withContext(Dispatchers.Default) {
-            val h = if (hide) d.cats.filter { isAdult(it.name) }.map { it.id }.toHashSet() else emptySet<String>()
+            val adult = if (hide) d.cats.filter { isAdult(it.name) }.map { it.id }.toHashSet() else emptySet<String>()
+            val mine = d.cats.filter { it.id !in adult && "${k.name}:${it.id}" in masked }
+            val h = adult + mine.map { it.id }
             val l = if (h.isEmpty()) d.items else d.items.filter { it.cat !in h }
-            View(h, d.cats.filter { it.id !in h }, l, l.map { norm(it.name) })
+            View(h, d.cats.filter { it.id !in h }.sortedByDescending { "${k.name}:${it.id}" in pins }, l, l.map { norm(it.name) }, mine)
         }
         if (gen != generation) return
-        data = d; hidden = v.hidden; keys = v.keys; cats = v.cats; items = v.items
+        data = d; hidden = v.hidden; keys = v.keys; cats = v.cats; items = v.items; hiddenCats = v.mine; titles = null
         if (cat in v.hidden) cat = ""
         updatedAt = d.at; loaded = true
     }
 
-    /** À rappeler quand le masquage du contenu adulte change. */
+    private var titles: Map<String, Item>? = null
+    /** Éléments du catalogue qui portent l'un de ces titres, dans l'ordre demandé. */
+    suspend fun byTitles(names: List<String>, max: Int): List<Item> = withContext(Dispatchers.Default) {
+        val l = items
+        val m = titles ?: HashMap<String, Item>(l.size * 2).also { h -> l.forEach { h.putIfAbsent(norm(cleanTitle(it.name)), it) } }.also { titles = it }
+        names.asSequence().mapNotNull { m[norm(it)] }.distinctBy { it.id }.take(max).toList()
+    }
+
+    /** À rappeler quand le contrôle parental ou les catégories masquées / épinglées changent. */
     suspend fun reapply() { data?.let { show(it, generation) } }
 
     fun clear() {
         generation++
-        data = null; items = emptyList(); keys = emptyList(); cats = emptyList(); hidden = emptySet()
+        data = null; hiddenCats = emptyList(); titles = null; items = emptyList(); keys = emptyList(); cats = emptyList(); hidden = emptySet()
         cat = ""; query = ""; sort = Sort.DEFAULT; loaded = false; error = null; focusIndex = 0; updatedAt = 0
     }
 
     companion object {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-        private const val VERSION = 1
+        private const val VERSION = 2
 
         private fun write(f: File, d: Data) {
             val tmp = File(f.path + ".tmp")
@@ -135,7 +150,7 @@ class Catalog {
                 o.writeInt(VERSION); o.writeLong(d.at)
                 o.writeInt(d.cats.size); d.cats.forEach { o.writeUTF(it.id); o.writeUTF(it.name) }
                 o.writeInt(d.items.size)
-                d.items.forEach { o.writeInt(it.id); o.writeUTF(it.name); o.writeUTF(it.icon); o.writeFloat(it.rating); o.writeUTF(it.ext); o.writeUTF(it.cat); o.writeUTF(it.epg); o.writeLong(it.added) }
+                d.items.forEach { o.writeInt(it.id); o.writeUTF(it.name); o.writeUTF(it.icon); o.writeFloat(it.rating); o.writeUTF(it.ext); o.writeUTF(it.cat); o.writeUTF(it.epg); o.writeLong(it.added); o.writeInt(it.archive) }
             }
             tmp.renameTo(f)
         }
@@ -146,10 +161,10 @@ class Catalog {
                 if (i.readInt() != VERSION) return null
                 val at = i.readLong()
                 val cats = List(i.readInt()) { Category(i.readUTF(), i.readUTF()) }
-                Data(cats, List(i.readInt()) { Item(i.readInt(), i.readUTF(), i.readUTF(), i.readFloat(), i.readUTF().intern(), i.readUTF().intern(), i.readUTF(), i.readLong()) }, at)
+                Data(cats, List(i.readInt()) { Item(i.readInt(), i.readUTF(), i.readUTF(), i.readFloat(), i.readUTF().intern(), i.readUTF().intern(), i.readUTF(), i.readLong(), i.readInt()) }, at)
             }
         }
 
-        fun deleteCaches(ctx: Context) { ctx.filesDir.listFiles()?.filter { it.name.startsWith("cat_") }?.forEach { it.delete() } }
+        fun deleteCaches(ctx: Context, account: String) { ctx.filesDir.listFiles()?.filter { it.name.startsWith("cat_$account") }?.forEach { it.delete() } }
     }
 }

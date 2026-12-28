@@ -114,6 +114,9 @@ fun HomeScreen(
         fun fav(k: Kind, t: String) { val l = favs.filter { it.kind == k }.map { it.item }; if (l.isNotEmpty()) add(HomeRow("fav-$k", t, k, l)) }
         fav(Kind.LIVE, "Mes chaînes favorites")
         Library.recentLive.filter { ok(Kind.LIVE, it) }.let { if (it.isNotEmpty()) add(HomeRow("recent-live", "Chaînes regardées récemment", Kind.LIVE, it)) }
+        Library.later.filter { ok(it.kind, it.item) }.let { l ->
+            for (k in listOf(Kind.VOD, Kind.SERIES)) l.filter { it.kind == k }.map { it.item }.let { if (it.isNotEmpty()) add(HomeRow("later-$k", if (k == Kind.VOD) "Films à voir plus tard" else "Séries à voir plus tard", k, it)) }
+        }
         addAll(st.catalogRows.take(2))
         fav(Kind.VOD, "Mes films favoris"); fav(Kind.SERIES, "Mes séries favorites")
         addAll(st.catalogRows.drop(2))
@@ -139,13 +142,13 @@ fun HomeScreen(
         Banner(api, st.spot, vod.error ?: series.error, play, onResume, onOpen, onPlayLive, onPlayMovie) { placed = true; st.lastKey = "" }
         LazyColumn(state = st.list, modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (hist.isNotEmpty()) item(key = "hist") {
-                RowTitle("Reprendre la lecture", "appui long : retirer")
+                RowTitle("Reprendre la lecture", "appui long : options")
                 LazyRow(state = st.rows.getOrPut("hist") { LazyListState() }, horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                     itemsIndexed(hist, key = { _, h -> h.url }) { _, h ->
                         val key = "hist:${h.url}"
                         Column(Modifier.width(CARD)) {
                             ItemCard(h.item, false, (if (key == st.lastKey) Modifier.focusRequester(restore) else Modifier).fillMaxWidth(),
-                                onFocused = { placed = true; st.lastKey = key; st.spot = Spot(h.kind, h.item, h, "Reprendre") }, kindOf = h.kind, onLong = { Library.removeHist(h.url) }) { onResume(h) }
+                                onFocused = { placed = true; st.lastKey = key; st.spot = Spot(h.kind, h.item, h, "Reprendre") }, kindOf = h.kind, onLong = { ItemMenu.open(h.kind, h.item, h) }) { onResume(h) }
                             Progress(h.pos.toFloat() / h.dur.coerceAtLeast(1))
                             Text(h.title.substringAfterLast(" · ", "").ifEmpty { "reste ${hms((h.dur - h.pos).coerceAtLeast(0))}" }, color = Muted, fontSize = 10.sp, maxLines = 1)
                         }
@@ -197,9 +200,9 @@ private fun Banner(
         delay(350) // on laisse passer les défilements rapides
         data = try {
             when (s.kind) {
-                Kind.VOD -> SpotInfo(s.item, api.vodInfo(s.item.id))
-                Kind.SERIES -> api.seriesInfo(s.item.id).let { SpotInfo(s.item, it.info, it.seasons.size) }
-                else -> SpotInfo(s.item, progs = api.shortEpg(s.item.id))
+                Kind.VOD -> SpotInfo(s.item, Tmdb.fill(Kind.VOD, s.item, api.vodInfo(s.item.id)))
+                Kind.SERIES -> api.seriesInfo(s.item.id).let { SpotInfo(s.item, Tmdb.fill(Kind.SERIES, s.item, it.info), it.seasons.size) }
+                else -> SpotInfo(s.item, progs = NowCache.get(api, s.item.id))
             }
         } catch (e: CancellationException) { throw e } catch (e: Exception) { SpotInfo(s.item) }
     }

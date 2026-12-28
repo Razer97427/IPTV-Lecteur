@@ -95,9 +95,66 @@ fun ParentalRow(catalogs: Map<Kind, Catalog>) {
 
 @Composable
 fun PlaybackRow() {
-    Section("Format des chaînes en direct", "Si une chaîne coupe ou ne démarre pas, essaie l'autre format.") {
-        Chip("HLS (m3u8)", !Prefs.liveTs) { Prefs.changeLiveTs(false) }
-        Chip("MPEG-TS", Prefs.liveTs) { Prefs.changeLiveTs(true) }
+    Column {
+        Section("Langue audio préférée") {
+            listOf("fr" to "Français", "en" to "Anglais", "" to "Celle du flux").forEach { (v, t) -> Chip(t, Prefs.audio == v) { Prefs.changeAudio(v) } }
+        }
+        Section("Sous-titres par défaut") {
+            listOf("" to "Désactivés", "fr" to "Français", "en" to "Anglais").forEach { (v, t) -> Chip(t, Prefs.sub == v) { Prefs.changeSub(v) } }
+        }
+        Section("Taille des sous-titres") {
+            listOf(75 to "Petite", 100 to "Normale", 130 to "Grande", 170 to "Très grande").forEach { (v, t) -> Chip(t, Prefs.subSize == v) { Prefs.changeSubSize(v) } }
+        }
+        Section("Avance de lecture", "Plus grande : moins de coupures si la connexion est irrégulière, mais un démarrage plus lent.") {
+            listOf(15 to "Courte", 50 to "Normale", 120 to "Longue").forEach { (v, t) -> Chip(t, Prefs.buffer == v) { Prefs.changeBuffer(v) } }
+        }
+        Section("Format des chaînes en direct", "Si une chaîne coupe ou ne démarre pas, essaie l'autre format.") {
+            Chip("HLS (m3u8)", !Prefs.liveTs) { Prefs.changeLiveTs(false) }
+            Chip("MPEG-TS", Prefs.liveTs) { Prefs.changeLiveTs(true) }
+        }
+    }
+}
+
+@Composable
+fun AndroidHomeRow() {
+    Section("Écran d'accueil de la télé", "Afficher les films et séries en cours dans la rangée « À suivre » d'Android TV.") {
+        Chip("Afficher", Prefs.watchNext) { Prefs.changeWatchNext(true) }
+        Chip("Ne pas afficher", !Prefs.watchNext) { Prefs.changeWatchNext(false) }
+    }
+}
+
+/** Sauvegarde sur le partage réseau ou depuis un téléphone. */
+@Composable
+fun BackupRow(catalogs: Map<Kind, Catalog>) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var msg by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var phone by remember { mutableStateOf(false) }
+    if (phone) PhoneDialog { phone = false; scope.launch { MAIN.forEach { catalogs.getValue(it).reapply() } } }
+    fun net(f: suspend (RemoteStore) -> String) {
+        if (busy) return
+        val cfg = StoreCfg.load(ctx)
+        if (!cfg.remote || cfg.host.isBlank()) { msg = "Règle d'abord un partage NFS ou SMB (plus bas), ou passe par le téléphone."; return }
+        busy = true; msg = "En cours…"
+        scope.launch {
+            msg = try { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { RemoteStore(cfg).use { f(it) } } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Throwable) { "Échec : ${e.message ?: e.javaClass.simpleName}" }
+            busy = false
+        }
+    }
+    Section("Sauvegarde et téléphone", msg.ifEmpty { "Profils, favoris, historique et réglages. Les mots de passe ne sont pas dans la sauvegarde." }) {
+        Pill("📱  Utiliser le téléphone", true) { phone = true }
+        Pill("Sauvegarder sur le partage", false) {
+            val data = Backup.export(ctx).toByteArray()
+            net { s -> s.mkdirs(); s.writer(Backup.FILE, 0).use { it.write(data, 0, data.size) }; if (s.size(Backup.FILE) == data.size.toLong()) "Sauvegarde enregistrée sur le partage." else error("fichier incomplet") }
+        }
+        Pill("Restaurer du partage", false) {
+            net { s ->
+                if (s.size(Backup.FILE) < 0) error("aucune sauvegarde sur le partage")
+                val t = s.reader(Backup.FILE, 0).use { r -> val o = java.io.ByteArrayOutputStream(); val b = ByteArray(32768); val size = s.size(Backup.FILE); while (o.size() < size) { val n = r.read(b, 0, b.size); if (n <= 0) break; o.write(b, 0, n) }; o.toString("UTF-8") }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { Backup.import(ctx, t).also { MAIN.forEach { catalogs.getValue(it).reapply() } } }
+            }
+        }
     }
 }
 

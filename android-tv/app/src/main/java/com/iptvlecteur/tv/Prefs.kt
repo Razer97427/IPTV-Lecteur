@@ -14,12 +14,42 @@ object Prefs {
     var hasPin by mutableStateOf(false); private set
     var liveTs by mutableStateOf(false); private set
 
+    /** Langue audio préférée : "" (celle du flux), "fr", "en". */
+    var audio by mutableStateOf("fr"); private set
+    /** Sous-titres : "" (désactivés), "fr", "en". */
+    var sub by mutableStateOf(""); private set
+    var subSize by mutableStateOf(100); private set
+    /** 0 adapter, 1 zoomer, 2 étirer. */
+    var resize by mutableStateOf(0); private set
+    /** Secondes d'avance : 15, 50 ou 120. */
+    var buffer by mutableStateOf(50); private set
+    /** Reprises sur l'écran d'accueil d'Android TV. */
+    var watchNext by mutableStateOf(true); private set
+
+    fun changeAudio(v: String) { audio = v; p.edit().putString("audio", v).apply() }
+    fun changeSub(v: String) { sub = v; p.edit().putString("sub", v).apply() }
+    fun changeSubSize(v: Int) { subSize = v; p.edit().putInt("subSize", v).apply() }
+    fun changeResize(v: Int) { resize = v; p.edit().putInt("resize", v).apply() }
+    fun changeBuffer(v: Int) { buffer = v; p.edit().putInt("buffer", v).apply() }
+    fun changeWatchNext(v: Boolean) { watchNext = v; p.edit().putBoolean("watchNext", v).apply() }
+
+    /** Réglages à sauvegarder (jamais le code PIN). */
+    fun export(): org.json.JSONObject = org.json.JSONObject().put("hideAdult", hideAdult).put("liveTs", liveTs).put("audio", audio).put("sub", sub).put("subSize", subSize).put("resize", resize).put("buffer", buffer).put("watchNext", watchNext)
+    fun import(o: org.json.JSONObject) {
+        // une sauvegarde ne doit pas permettre de contourner le code PIN
+        if (!hasPin) changeHideAdult(o.optBoolean("hideAdult", hideAdult))
+        changeLiveTs(o.optBoolean("liveTs", liveTs)); changeAudio(o.optString("audio", audio)); changeSub(o.optString("sub", sub))
+        changeSubSize(o.optInt("subSize", subSize)); changeResize(o.optInt("resize", resize).coerceIn(0, 2)); changeBuffer(o.optInt("buffer", buffer).coerceIn(15, 120)); changeWatchNext(o.optBoolean("watchNext", watchNext))
+    }
+
     fun init(ctx: Context) {
         if (::p.isInitialized) return
         p = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
         hideAdult = p.getBoolean("hideAdult", true)
         hasPin = p.getString("pin", null) != null
         liveTs = p.getBoolean("liveTs", false)
+        audio = p.getString("audio", "fr")!!; sub = p.getString("sub", "")!!; subSize = p.getInt("subSize", 100)
+        resize = p.getInt("resize", 0); buffer = p.getInt("buffer", 50); watchNext = p.getBoolean("watchNext", true)
     }
 
     fun changeHideAdult(v: Boolean) { hideAdult = v; p.edit().putBoolean("hideAdult", v).apply() }

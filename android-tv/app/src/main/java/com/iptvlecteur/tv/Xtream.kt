@@ -15,17 +15,19 @@ import java.util.concurrent.TimeUnit
 enum class Kind(val label: String) { HOME("Accueil"), VOD("Films"), SERIES("Séries"), LIVE("Chaînes"), GUIDE("Guide TV"), FAVS("Favoris"), SEARCH("Recherche"), DOWNLOADS("Hors-ligne"), SETTINGS("Réglages") }
 
 /** Un film, une série ou une chaîne (champs minimaux : un catalogue peut compter des dizaines de milliers d'entrées). */
-data class Item(val id: Int, val name: String, val icon: String, val rating: Float, val ext: String, val cat: String, val epg: String = "", val added: Long = 0)
+data class Item(val id: Int, val name: String, val icon: String, val rating: Float, val ext: String, val cat: String, val epg: String = "", val added: Long = 0,
+    /** Jours de replay disponibles (chaînes). */ val archive: Int = 0)
 
 data class Category(val id: String, val name: String)
 
-data class Info(val plot: String, val year: String, val duration: String, val genre: String, val cast: String, val director: String, val backdrop: String)
+data class Info(val plot: String, val year: String, val duration: String, val genre: String, val cast: String, val director: String, val backdrop: String, val tmdb: String = "", val trailer: String = "")
 
 data class Episode(val id: Int, val season: Int, val num: Int, val title: String, val ext: String, val plot: String, val duration: String)
 
 data class SeriesInfo(val info: Info, val seasons: Map<Int, List<Episode>>)
 
-data class Programme(val title: String, val start: Long, val stop: Long, val desc: String)
+data class Programme(val title: String, val start: Long, val stop: Long, val desc: String,
+    /** Heure de début telle que le serveur l'écrit (dans son fuseau) : c'est elle que demande le replay. */ val raw: String = "", val archive: Boolean = false)
 
 class Xtream(server: String, private val user: String, private val pass: String) {
     private val base = server.trim().trimEnd('/').let { if (it.startsWith("http")) it else "http://$it" }
@@ -100,7 +102,7 @@ class Xtream(server: String, private val user: String, private val pass: String)
         JsonReader(InputStreamReader(s, "UTF-8")).use { r ->
             r.beginArray()
             while (r.hasNext()) {
-                var id = 0; var name = ""; var icon = ""; var rating = 0f; var ext = ""; var cat = ""; var epg = ""; var added = 0L
+                var id = 0; var name = ""; var icon = ""; var rating = 0f; var ext = ""; var cat = ""; var epg = ""; var added = 0L; var arch = 0; var days = 0
                 r.beginObject()
                 while (r.hasNext()) when (r.nextName()) {
                     "stream_id", "series_id" -> id = r.str().toIntOrNull() ?: 0
@@ -111,10 +113,12 @@ class Xtream(server: String, private val user: String, private val pass: String)
                     "category_id" -> cat = r.str()
                     "epg_channel_id" -> epg = r.str()
                     "added", "last_modified" -> added = r.str().toLongOrNull() ?: 0L
+                    "tv_archive" -> arch = r.str().toIntOrNull() ?: 0
+                    "tv_archive_duration" -> days = r.str().toIntOrNull() ?: 0
                     else -> r.skipValue()
                 }
                 r.endObject()
-                if (id != 0) out += Item(id, name, icon, rating, ext.ifEmpty { "mp4" }.intern(), cat.intern(), epg, added)
+                if (id != 0) out += Item(id, name, icon, rating, ext.ifEmpty { "mp4" }.intern(), cat.intern(), epg, added, if (arch == 1) days.coerceAtLeast(1) else 0)
             }
             r.endArray()
         }
@@ -129,6 +133,8 @@ class Xtream(server: String, private val user: String, private val pass: String)
         cast = o.optString("cast").ifEmpty { o.optString("actors") },
         director = o.optString("director"),
         backdrop = o.optJSONArray("backdrop_path")?.optString(0).orEmpty(),
+        tmdb = o.optString("tmdb_id").ifEmpty { o.optString("tmdb") },
+        trailer = o.optString("youtube_trailer").let { t -> Regex("[A-Za-z0-9_-]{11}").findAll(t).lastOrNull()?.value ?: "" },
     )
 
     suspend fun vodInfo(id: Int): Info = vodCache[id] ?: loadVod(id).also { vodCache[id] = it }
@@ -168,8 +174,17 @@ class Xtream(server: String, private val user: String, private val pass: String)
         val arr = JSONObject(s.bufferedReader().readText()).optJSONArray("epg_listings") ?: return@get emptyList()
         (0 until arr.length()).map { i ->
             val e = arr.getJSONObject(i)
-            Programme(b64(e.optString("title")), e.optString("start_timestamp").toLongOrNull() ?: 0, e.optString("stop_timestamp").toLongOrNull() ?: 0, b64(e.optString("description")))
+            prog(e)
         }
+    }
+
+    private fun prog(e: JSONObject) = Programme(b64(e.optString("title")).trim(), e.optString("start_timestamp").toLongOrNull() ?: 0, e.optString("stop_timestamp").toLongOrNull() ?: 0,
+        b64(e.optString("description")).trim(), e.optString("start"), e.optString("has_archive") == "1")
+
+    /** Tout le programme connu d'une chaîne, émissions passées comprises. */
+    suspend fun fullEpg(streamId: Int): List<Programme> = get(url("get_simple_data_table", "&stream_id=$streamId")) { s ->
+        val arr = JSONObject(s.bufferedReader().readText()).optJSONArray("epg_listings") ?: return@get emptyList()
+        (0 until arr.length()).map { prog(arr.getJSONObject(it)) }.filter { it.start > 0 && it.stop > it.start }.distinctBy { it.start }.sortedBy { it.start }
     }
 
     /**
@@ -218,6 +233,15 @@ class Xtream(server: String, private val user: String, private val pass: String)
 
     private fun b64(s: String) = try { String(Base64.decode(s, Base64.DEFAULT), Charsets.UTF_8) } catch (e: Exception) { s }
 
+    val credPath = "/${enc(user)}/${enc(pass)}/"
+
+    /** Replay d'une émission. ts : un seul fichier, pour l'enregistrer. */
+    fun replayUrl(c: Item, p: Programme, ts: Boolean = false): String {
+        val start = p.raw.take(10) + ":" + p.raw.drop(11).take(5).replace(':', '-')
+        val min = (p.stop - p.start + 59) / 60
+        return "$base/timeshift$credPath$min/$start/${c.id}.${if (ts) "ts" else "m3u8"}"
+    }
+    fun liveTsUrl(c: Item) = "$base/live$credPath${c.id}.ts"
     fun movieUrl(m: Item) = "$base/movie/${enc(user)}/${enc(pass)}/${m.id}.${m.ext}"
     fun episodeUrl(e: Episode) = "$base/series/${enc(user)}/${enc(pass)}/${e.id}.${e.ext}"
     fun liveUrl(c: Item) = "$base/live/${enc(user)}/${enc(pass)}/${c.id}.${if (Prefs.liveTs) "ts" else "m3u8"}"
