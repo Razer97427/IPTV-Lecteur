@@ -58,52 +58,9 @@ fun Modifier.blockedWhen(blocked: Boolean): Modifier = this.focusProperties { ca
 /** Fenêtre qui garde le focus : on n'en sort pas avec les flèches. */
 fun Modifier.trapFocus(): Modifier = this.focusProperties { exit = { FocusRequester.Cancel } }.focusGroup()
 
-/** Minuscules sans accents, pour chercher « epee » et trouver « Épée ». */
-fun norm(t: String): String = java.text.Normalizer.normalize(t, java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "").lowercase()
-
-/** Catalogue d'un onglet, conservé en mémoire entre les écrans. */
-class Catalog {
-    var items by mutableStateOf<List<Item>>(emptyList())
-    var keys by mutableStateOf<List<String>>(emptyList())
-    var cats by mutableStateOf<List<Category>>(emptyList())
-    var cat by mutableStateOf("")
-    var query by mutableStateOf("")
-    var loaded by mutableStateOf(false)
-    var error by mutableStateOf<String?>(null)
-    var focusIndex = 0
-    fun visible(): List<Item> {
-        val q = norm(query.trim())
-        if (cat.isEmpty() && q.isEmpty()) return items
-        val out = ArrayList<Item>()
-        for (i in items.indices) {
-            val it = items[i]
-            if ((cat.isEmpty() || it.cat == cat) && (q.isEmpty() || keys[i].contains(q))) out += it
-        }
-        return out
-    }
-    fun search(q: String, max: Int): List<Item> {
-        val n = norm(q.trim()); if (n.isEmpty()) return emptyList()
-        val out = ArrayList<Item>()
-        for (i in items.indices) if (keys[i].contains(n)) { out += items[i]; if (out.size >= max) break }
-        return out
-    }
-    suspend fun ensure(api: Xtream, kind: Kind) {
-        if (loaded) return
-        try {
-            val k = if (kind == Kind.GUIDE) Kind.LIVE else kind
-            cats = api.categories(k)
-            val list = api.items(k)
-            keys = list.map { norm(it.name) }
-            items = list
-            loaded = true
-        } catch (e: Exception) { error = e.message ?: "Erreur" }
-    }
-    fun clear() { items = emptyList(); keys = emptyList(); cats = emptyList(); cat = ""; query = ""; loaded = false; error = null; focusIndex = 0 }
-}
-
-private val Accent = Color(0xFF8B6CFF)
-private val Muted = Color(0xFFAAB0C5)
-private val Panel = Color(0xFF1B2036)
+internal val Accent = Color(0xFF8B6CFF)
+internal val Muted = Color(0xFFAAB0C5)
+internal val Panel = Color(0xFF1B2036)
 
 /** Focus de la télécommande : léger zoom animé et liseré clair. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -151,23 +108,25 @@ fun LoginScreen(prefs: SharedPreferences, done: () -> Unit) {
 }
 
 @Composable
-fun MainScreen(updateAvailable: Boolean, api: Xtream, tab: Kind, setTab: (Kind) -> Unit, catalogs: Map<Kind, Catalog>, onPlayLive: (Item) -> Unit, onResume: (Hist) -> Unit, onPlayFile: (String, String) -> Unit, onOpen: (Kind, Item) -> Unit, onLogout: () -> Unit) {
+fun MainScreen(updateAvailable: Boolean, home: HomeState, onPlayMovie: (Item) -> Unit, api: Xtream, tab: Kind, setTab: (Kind) -> Unit, catalogs: Map<Kind, Catalog>, onPlayLive: (Item) -> Unit, onResume: (Hist) -> Unit, onPlayFile: (String, String) -> Unit, onOpen: (Kind, Item) -> Unit, onLogout: () -> Unit) {
+    var leaving by remember { mutableStateOf(false) }
+    if (leaving) ConfirmBox("Se déconnecter ?", "Il faudra ressaisir le serveur, l'identifiant et le mot de passe.", "Se déconnecter", onClose = { leaving = false }, onOk = onLogout)
     Row(Modifier.fillMaxSize()) {
-        Column(Modifier.width(220.dp).fillMaxHeight().background(Brush.verticalGradient(listOf(Color(0xFF10142A), Color(0xFF080A14)))).padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(Modifier.width(200.dp).fillMaxHeight().background(Brush.verticalGradient(listOf(Color(0xFF10142A), Color(0xFF080A14)))).padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.logo), contentDescription = "IPTV Lecteur", modifier = Modifier.padding(bottom = 8.dp).size(60.dp).clip(RoundedCornerShape(14.dp)))
             Kind.entries.forEach { k -> RailItem(if (k == Kind.SETTINGS && updateAvailable) "Réglages  ●" else k.label, tab == k, icon(k)) { setTab(k) } }
             Spacer(Modifier.weight(1f))
-            RailItem("Déconnexion", false, "🚪", onLogout)
+            RailItem("Déconnexion", false, "🚪") { leaving = true }
         }
         Box(Modifier.weight(1f).fillMaxHeight()) {
             key(tab) {
                 when (tab) {
                     Kind.GUIDE -> GuideScreen(api, catalogs.getValue(Kind.LIVE), catalogs.getValue(Kind.GUIDE), onPlayLive)
-                    Kind.HOME -> HomeScreen(onResume, onOpen, onPlayLive)
-                    Kind.FAVS -> FavsScreen(onOpen)
+                    Kind.HOME -> HomeScreen(api, catalogs, home, onResume, onOpen, onPlayLive, onPlayMovie) { k, c -> catalogs.getValue(k).let { it.cat = c; it.query = ""; it.focusIndex = 0 }; setTab(k) }
+                    Kind.FAVS -> FavsScreen(catalogs, onOpen)
                     Kind.SEARCH -> SearchScreen(api, catalogs, onOpen)
                     Kind.DOWNLOADS -> DownloadsScreen(onPlayFile)
-                    Kind.SETTINGS -> SettingsScreen()
+                    Kind.SETTINGS -> SettingsScreen(api, catalogs)
                     else -> Browse(api, tab, catalogs.getValue(tab)) { onOpen(tab, it) }
                 }
             }
@@ -189,16 +148,18 @@ fun RailItem(label: String, on: Boolean, ic: String = "", onClick: () -> Unit) {
 
 @Composable
 fun Browse(api: Xtream, kind: Kind, cat: Catalog, onOpen: (Item) -> Unit) {
-    LaunchedEffect(kind) { cat.ensure(api, kind) }
-    val shown = remember(cat.items, cat.cat, cat.query) { cat.visible() }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(kind) { cat.ensure(ctx, api, kind) }
+    val shown = remember(cat.items, cat.cat, cat.query, cat.sort) { cat.visible() }
     val grid = rememberLazyGridState(cat.focusIndex)
     val first = remember { FocusRequester() }
     var picker by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
-    LaunchedEffect(shown.isNotEmpty(), cat.query, cat.cat, picker, searching) { if (shown.isNotEmpty() && !picker && !searching) runCatching { first.requestFocus() } }
+    LaunchedEffect(shown.isNotEmpty(), cat.query, cat.cat, picker, searching) { if (shown.isNotEmpty() && !picker && !searching) { grid.scrollToItem(cat.focusIndex.coerceIn(0, shown.size - 1)); delay(60); runCatching { first.requestFocus() } } }
+    LaunchedEffect(cat.sort) { if (cat.focusIndex == 0) grid.scrollToItem(0) }
     var focused by remember { mutableStateOf<Item?>(null) }
     val live = kind == Kind.LIVE
-    val catName = if (cat.cat.isEmpty()) "Toutes les catégories" else cat.cats.firstOrNull { it.id == cat.cat }?.name ?: "Catégorie"
+    val catName = if (cat.cat.isEmpty()) "Catégories" else cat.cats.firstOrNull { it.id == cat.cat }?.name ?: "Catégorie"
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().blockedWhen(picker || searching).padding(horizontal = 28.dp, vertical = 16.dp)) {
@@ -208,7 +169,12 @@ fun Browse(api: Xtream, kind: Kind, cat: Catalog, onOpen: (Item) -> Unit) {
                 Spacer(Modifier.weight(1f))
                 Pill("🔍  " + cat.query.ifEmpty { "Rechercher" }, cat.query.isNotEmpty()) { searching = true }
                 if (cat.query.isNotEmpty()) Pill("✕", false) { cat.query = ""; cat.focusIndex = 0 }
-                Pill("☰  " + catName.take(34), cat.cat.isNotEmpty()) { picker = true }
+                Pill("⇅  " + cat.sort.label, cat.sort != Sort.DEFAULT) {
+                    val opts = if (live) listOf(Sort.DEFAULT, Sort.NAME) else Sort.entries.toList()
+                    cat.focusIndex = 0
+                    cat.sort = opts[(opts.indexOf(cat.sort) + 1) % opts.size]
+                }
+                Pill("☰  " + catName.take(26), cat.cat.isNotEmpty()) { picker = true }
             }
             Spacer(Modifier.height(10.dp))
             if (cat.loaded && shown.isEmpty()) Text("Aucun résultat.", color = Muted, modifier = Modifier.padding(16.dp))
@@ -299,7 +265,8 @@ fun SearchScreen(api: Xtream, catalogs: Map<Kind, Catalog>, onOpen: (Kind, Item)
     var q by remember { mutableStateOf("") }
     var typing by remember { mutableStateOf(false) }
     val kinds = listOf(Kind.VOD, Kind.SERIES, Kind.LIVE)
-    LaunchedEffect(Unit) { kinds.forEach { catalogs.getValue(it).ensure(api, it) } }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(Unit) { kinds.forEach { catalogs.getValue(it).ensure(ctx, api, it) } }
     val ready = kinds.all { catalogs.getValue(it).loaded }
     val results = remember(q, ready) { kinds.associateWith { catalogs.getValue(it).search(q, 40) } }
     Box(Modifier.fillMaxSize()) {
@@ -317,7 +284,7 @@ fun SearchScreen(api: Xtream, catalogs: Map<Kind, Catalog>, onOpen: (Kind, Item)
                     item(key = "t$k") { Text("${k.label} · ${r.size}${if (r.size >= 40) "+" else ""}", color = Muted, fontSize = 16.sp) }
                     item(key = "r$k") {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(8.dp)) {
-                            items(r, key = { it.id }) { m -> ItemCard(m, k == Kind.LIVE, Modifier.width(if (k == Kind.LIVE) 220.dp else 150.dp), onFocused = {}) { onOpen(k, m) } }
+                            items(r, key = { it.id }) { m -> ItemCard(m, k == Kind.LIVE, Modifier.width(if (k == Kind.LIVE) 168.dp else 118.dp), onFocused = {}, kindOf = k) { onOpen(k, m) } }
                         }
                     }
                 }
@@ -354,9 +321,9 @@ fun Chip(label: String, on: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-fun ItemCard(m: Item, live: Boolean, modifier: Modifier, onFocused: () -> Unit, kindOf: Kind = if (live) Kind.LIVE else Kind.VOD, onClick: () -> Unit) {
+fun ItemCard(m: Item, live: Boolean, modifier: Modifier, onFocused: () -> Unit, kindOf: Kind = if (live) Kind.LIVE else Kind.VOD, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
     val shape = RoundedCornerShape(12.dp)
-    Box(modifier.tvFocus(shape, onFocused = onFocused, zoom = 1.06f, onLongClick = { Library.toggleFav(kindOf, m) }, onClick = onClick).aspectRatio(if (live) 16f / 9f else 2f / 3f).background(Color(0xFF141826))) {
+    Box(modifier.tvFocus(shape, onFocused = onFocused, zoom = 1.06f, onLongClick = onLong ?: { Library.toggleFav(kindOf, m) }, onClick = onClick).aspectRatio(if (live) 16f / 9f else 2f / 3f).background(Color(0xFF141826))) {
         AsyncImage(model = m.icon, contentDescription = null, contentScale = if (live) ContentScale.Fit else ContentScale.Crop, modifier = Modifier.fillMaxSize().padding(if (live) 22.dp else 0.dp))
         Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xEE05060B)))).padding(start = 10.dp, end = 10.dp, top = 28.dp, bottom = 8.dp)) {
             Text(m.name.substringAfter("| ", m.name), color = Color.White, fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -367,7 +334,7 @@ fun ItemCard(m: Item, live: Boolean, modifier: Modifier, onFocused: () -> Unit, 
 }
 
 @Composable
-fun MovieDetail(api: Xtream, m: Item, onPlay: () -> Unit, onDownload: () -> Unit) {
+fun MovieDetail(api: Xtream, m: Item, onPlay: (Boolean) -> Unit, onDownload: () -> Unit) {
     var info by remember { mutableStateOf<Info?>(null) }
     LaunchedEffect(m.id) { info = try { api.vodInfo(m.id) } catch (e: Exception) { null } }
     val play = remember { FocusRequester() }
@@ -377,19 +344,23 @@ fun MovieDetail(api: Xtream, m: Item, onPlay: () -> Unit, onDownload: () -> Unit
         Row(Modifier.fillMaxSize().padding(48.dp), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
             AsyncImage(model = m.icon, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.width(280.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp)))
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(m.name, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Text(m.name, fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 val i = info
                 Text(listOfNotNull(i?.year?.takeIf { it.isNotEmpty() }, if (m.rating > 0) "★ ${"%.1f".format(m.rating)}" else null, i?.duration?.takeIf { it.isNotEmpty() }, i?.genre?.takeIf { it.isNotEmpty() }).joinToString("  ·  "), color = Muted)
                 var queued by remember { mutableStateOf(false) }
+                val pos = Library.posFor(api.movieUrl(m))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.width(240.dp).height(52.dp).background(Accent, RoundedCornerShape(12.dp)).focusRequester(play).tvFocus(onClick = onPlay), contentAlignment = Alignment.Center) {
-                        Text("▶  Lire", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                    Box(Modifier.width(240.dp).height(52.dp).background(Accent, RoundedCornerShape(12.dp)).focusRequester(play).tvFocus(onClick = { onPlay(false) }), contentAlignment = Alignment.Center) {
+                        Text(if (pos > 10_000) "▶  Reprendre à ${hms(pos)}" else "▶  Lire", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                    }
+                    if (pos > 10_000) Box(Modifier.height(52.dp).background(Panel, RoundedCornerShape(12.dp)).tvFocus(onClick = { onPlay(true) }).padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+                        Text("↺  Début", color = Color.White, fontSize = 16.sp)
                     }
                     Box(Modifier.height(52.dp).background(Panel, RoundedCornerShape(12.dp)).tvFocus(onClick = { Library.toggleFav(Kind.VOD, m) }).padding(horizontal = 20.dp), contentAlignment = Alignment.Center) {
                         Text(if (Library.isFav(Kind.VOD, m)) "★  Favori" else "☆  Favori", color = Color.White, fontSize = 16.sp)
                     }
                     Box(Modifier.height(52.dp).background(Panel, RoundedCornerShape(12.dp)).tvFocus(onClick = { onDownload(); queued = true }).padding(horizontal = 20.dp), contentAlignment = Alignment.Center) {
-                        Text(if (queued) "✓ Dans Hors-ligne" else "⬇  Télécharger", color = Color.White, fontSize = 16.sp)
+                        Text(if (queued) "✓ Ajouté" else "⬇  Télécharger", color = Color.White, fontSize = 16.sp)
                     }
                 }
                 Text(i?.plot?.ifEmpty { null } ?: if (i == null) "Chargement…" else "Pas de description.", color = Color(0xFFD5D9E8), fontSize = 16.sp, maxLines = 8, overflow = TextOverflow.Ellipsis)
@@ -400,17 +371,33 @@ fun MovieDetail(api: Xtream, m: Item, onPlay: () -> Unit, onDownload: () -> Unit
     }
 }
 
+/** Épisode à proposer : celui en cours, sinon le premier après le dernier vu. */
+private fun resumeId(api: Xtream, s: Item, d: SeriesInfo): Int? {
+    val flat = d.seasons.values.flatten()
+    Library.history.firstOrNull { it.kind == Kind.SERIES && it.item.id == s.id }?.let { h -> flat.firstOrNull { api.episodeUrl(it) == h.url }?.let { return it.id } }
+    val last = flat.indexOfLast { Library.isWatched(api.episodeUrl(it)) }
+    return if (last >= 0) flat.getOrNull(last + 1)?.id else null
+}
+
 @Composable
 fun SeriesDetail(api: Xtream, s: Item, onPlay: (Episode) -> Unit, onDownload: (Episode) -> Unit) {
     var data by remember { mutableStateOf<SeriesInfo?>(null) }
     var failed by remember { mutableStateOf(false) }
     var season by remember { mutableIntStateOf(-1) }
     LaunchedEffect(s.id) {
-        try { data = api.seriesInfo(s.id); season = data!!.seasons.keys.firstOrNull() ?: -1 } catch (e: Exception) { failed = true }
+        try { data = api.seriesInfo(s.id); val d = data!!; season = (d.seasons.values.flatten().firstOrNull { it.id == resumeId(api, s, d) }?.season) ?: d.seasons.keys.firstOrNull() ?: -1 } catch (e: Exception) { failed = true }
     }
     val firstEp = remember { FocusRequester() }
     val eps = data?.seasons?.get(season).orEmpty()
-    LaunchedEffect(season, eps.isNotEmpty()) { if (eps.isNotEmpty()) runCatching { firstEp.requestFocus() } }
+    val target = remember(data, season) { val r = data?.let { resumeId(api, s, it) }; eps.indexOfFirst { it.id == r }.coerceAtLeast(0) }
+    val epList = androidx.compose.foundation.lazy.rememberLazyListState()
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(season, eps.isNotEmpty()) {
+        if (eps.isEmpty()) return@LaunchedEffect
+        epList.scrollToItem(target)
+        // à l'ouverture seulement : ensuite, le focus reste sur le bouton de saison
+        if (!entered) { entered = true; delay(80); runCatching { firstEp.requestFocus() } }
+    }
     Row(Modifier.fillMaxSize().padding(40.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
         Column(Modifier.width(260.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             AsyncImage(model = s.icon, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp)))
@@ -426,14 +413,16 @@ fun SeriesDetail(api: Xtream, s: Item, onPlay: (Episode) -> Unit, onDownload: (E
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
                 items(data?.seasons?.keys?.toList().orEmpty(), key = { it }) { n -> Chip("Saison $n", season == n) { season = n } }
             }
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+            LazyColumn(state = epList, contentPadding = PaddingValues(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                 items(eps, key = { it.id }) { e ->
-                    val mod = if (e == eps.first()) Modifier.focusRequester(firstEp) else Modifier
+                    val mod = if (e.id == eps.getOrNull(target)?.id) Modifier.focusRequester(firstEp) else Modifier
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(mod.weight(1f).background(Panel, RoundedCornerShape(10.dp)).tvFocus(RoundedCornerShape(10.dp)) { onPlay(e) }.padding(12.dp)) {
-                            Text("${e.num}. ${e.title}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Column(mod.weight(1f).background(Panel, RoundedCornerShape(10.dp)).tvFocus(RoundedCornerShape(10.dp), zoom = 1.01f) { onPlay(e) }.padding(12.dp)) {
+                            val h = Library.history.firstOrNull { it.url == api.episodeUrl(e) }
+                            Text((if (h == null && Library.isWatched(api.episodeUrl(e))) "✓  " else "") + "${e.num}. ${e.title}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             val sub = listOf(e.duration, e.plot).filter { it.isNotEmpty() }.joinToString(" · ")
                             if (sub.isNotEmpty()) Text(sub, color = Muted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (h != null) Progress(h.pos.toFloat() / h.dur.coerceAtLeast(1))
                         }
                         var queued by remember(e.id) { mutableStateOf(false) }
                         Box(Modifier.background(Panel, RoundedCornerShape(10.dp)).tvFocus(RoundedCornerShape(10.dp), onClick = { onDownload(e); queued = true }).padding(horizontal = 16.dp, vertical = 14.dp)) {
@@ -450,9 +439,10 @@ fun SeriesDetail(api: Xtream, s: Item, onPlay: (Episode) -> Unit, onDownload: (E
 fun GuideScreen(api: Xtream, live: Catalog, guide: Catalog, onPlay: (Item) -> Unit) {
     var data by remember { mutableStateOf<Map<String, List<Programme>>?>(null) }
     var status by remember { mutableStateOf("Chargement du guide…") }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) {
         try {
-            live.ensure(api, Kind.LIVE)
+            live.ensure(ctx, api, Kind.LIVE)
             val wanted = live.items.map { it.epg }.filter { it.isNotEmpty() }.toHashSet()
             data = api.guide(wanted) { status = "Chargement du guide… $it programmes" }
             if (data!!.isEmpty()) status = "Le fournisseur ne propose pas de guide."
@@ -502,7 +492,8 @@ fun DownloadsScreen(onPlayFile: (String, String) -> Unit) {
     fun mb(b: Long) = "%.0f Mo".format(b / 1048576.0)
     Column(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 16.dp)) {
         Text("Hors-ligne", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
-        Text("Enregistrés sur cet appareil.", color = Muted)
+        val where = StoreCfg.load(androidx.compose.ui.platform.LocalContext.current)
+        Text(if (where.remote) "Enregistrés sur le partage ${where.store.uppercase()} ${where.host}." else "Enregistrés sur cet appareil.", color = Muted)
         Spacer(Modifier.height(12.dp))
         if (recs.isEmpty()) Text("Aucun téléchargement. Ouvre un film ou un épisode et choisis « Télécharger ».", color = Muted)
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -536,7 +527,7 @@ fun DownloadsScreen(onPlayFile: (String, String) -> Unit) {
 }
 
 @Composable
-fun SettingsScreen() {
+fun SettingsScreen(api: Xtream, catalogs: Map<Kind, Catalog>) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val prefs = remember { StoreCfg.prefs(ctx) }
     var cfg by remember { mutableStateOf(StoreCfg.load(ctx)) }
@@ -547,7 +538,11 @@ fun SettingsScreen() {
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Text("Réglages", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White) }
         item { UpdateRow() }
-        item { Text("Où enregistrer les téléchargements", color = Muted) }
+        item { AccountRow(api) }
+        item { CatalogRow(api, catalogs) }
+        item { ParentalRow(catalogs) }
+        item { PlaybackRow() }
+        item { Text("Où enregistrer les téléchargements", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp) }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Chip("Sur cet appareil", cfg.store == "local") { upd(cfg.copy(store = "local")) }
@@ -625,49 +620,8 @@ fun UpdateRow() {
 }
 
 @Composable
-private fun Row2(title: String, content: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { Text(title, color = Muted, fontSize = 16.sp, fontWeight = FontWeight.SemiBold); content() }
-}
-
-/** Accueil : reprendre la lecture, puis les favoris. */
-@Composable
-fun HomeScreen(onResume: (Hist) -> Unit, onOpen: (Kind, Item) -> Unit, onPlayLive: (Item) -> Unit) {
-    val hist = Library.history
-    val favs = Library.favs
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item { Text("Accueil", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White) }
-        if (hist.isEmpty() && favs.isEmpty()) item {
-            Text("Rien ici pour l'instant. Lance un film ou une série : tu pourras le reprendre ici.\nAppui long sur OK sur une affiche pour l'ajouter aux favoris.", color = Muted, fontSize = 16.sp)
-        }
-        if (hist.isNotEmpty()) item {
-            Row2("Reprendre la lecture") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(8.dp)) {
-                    items(hist.toList(), key = { it.url }) { h ->
-                        Column(Modifier.width(118.dp)) {
-                            ItemCard(h.item, false, Modifier.fillMaxWidth(), onFocused = {}, kindOf = h.kind) { onResume(h) }
-                            Box(Modifier.padding(top = 4.dp).fillMaxWidth().height(3.dp).background(Color(0xFF3A4163))) { Box(Modifier.fillMaxWidth((h.pos.toFloat() / h.dur.coerceAtLeast(1)).coerceIn(0f, 1f)).fillMaxHeight().background(Accent)) }
-                            Text(h.title.substringAfterLast(" · ", ""), color = Muted, fontSize = 10.sp, maxLines = 1)
-                        }
-                    }
-                }
-            }
-        }
-        for (k in listOf(Kind.VOD, Kind.SERIES, Kind.LIVE)) {
-            val l = favs.filter { it.kind == k }
-            if (l.isNotEmpty()) item(key = "f$k") {
-                Row2("Favoris · ${k.label}") {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(8.dp)) {
-                        items(l, key = { it.item.id }) { f -> ItemCard(f.item, k == Kind.LIVE, Modifier.width(if (k == Kind.LIVE) 168.dp else 118.dp), onFocused = {}, kindOf = k) { if (k == Kind.LIVE) onPlayLive(f.item) else onOpen(k, f.item) } }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun FavsScreen(onOpen: (Kind, Item) -> Unit) {
-    val favs = Library.favs
+fun FavsScreen(catalogs: Map<Kind, Catalog>, onOpen: (Kind, Item) -> Unit) {
+    val favs = Library.favs.filter { f -> catalogs[f.kind]?.isHidden(f.item) != true }
     val first = remember { FocusRequester() }
     LaunchedEffect(favs.isNotEmpty()) { if (favs.isNotEmpty()) runCatching { first.requestFocus() } }
     Column(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 16.dp)) {

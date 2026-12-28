@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
 enum class Kind(val label: String) { HOME("Accueil"), VOD("Films"), SERIES("Séries"), LIVE("Chaînes"), GUIDE("Guide TV"), FAVS("Favoris"), SEARCH("Recherche"), DOWNLOADS("Hors-ligne"), SETTINGS("Réglages") }
 
 /** Un film, une série ou une chaîne (champs minimaux : un catalogue peut compter des dizaines de milliers d'entrées). */
-data class Item(val id: Int, val name: String, val icon: String, val rating: Float, val ext: String, val cat: String, val epg: String = "")
+data class Item(val id: Int, val name: String, val icon: String, val rating: Float, val ext: String, val cat: String, val epg: String = "", val added: Long = 0)
 
 data class Category(val id: String, val name: String)
 
@@ -33,6 +33,23 @@ class Xtream(server: String, private val user: String, private val pass: String)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .build()
+
+    /** Identifie le compte (nom des fichiers de cache) sans révéler l'identifiant. */
+    val id: String = sha("$base|$user").take(16)
+
+    // fiches déjà consultées : l'accueil les redemande à chaque passage sur une affiche
+    private val vodCache = lru<Info>(80)
+    private val seriesCache = lru<SeriesInfo>(20)
+    private fun <T> lru(max: Int): MutableMap<Int, T> = java.util.Collections.synchronizedMap(object : LinkedHashMap<Int, T>(16, .75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<Int, T>) = size > max
+    })
+
+    data class Account(val status: String, val expires: Long, val active: Int, val max: Int)
+
+    suspend fun account(): Account = get(url("")) { s ->
+        val u = JSONObject(s.bufferedReader().readText()).optJSONObject("user_info") ?: error("Réponse inattendue du serveur")
+        Account(u.optString("status"), u.optString("exp_date").toLongOrNull() ?: 0, u.optString("active_cons").toIntOrNull() ?: 0, u.optString("max_connections").toIntOrNull() ?: 0)
+    }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
@@ -83,7 +100,7 @@ class Xtream(server: String, private val user: String, private val pass: String)
         JsonReader(InputStreamReader(s, "UTF-8")).use { r ->
             r.beginArray()
             while (r.hasNext()) {
-                var id = 0; var name = ""; var icon = ""; var rating = 0f; var ext = ""; var cat = ""; var epg = ""
+                var id = 0; var name = ""; var icon = ""; var rating = 0f; var ext = ""; var cat = ""; var epg = ""; var added = 0L
                 r.beginObject()
                 while (r.hasNext()) when (r.nextName()) {
                     "stream_id", "series_id" -> id = r.str().toIntOrNull() ?: 0
@@ -93,10 +110,11 @@ class Xtream(server: String, private val user: String, private val pass: String)
                     "container_extension" -> ext = r.str()
                     "category_id" -> cat = r.str()
                     "epg_channel_id" -> epg = r.str()
+                    "added", "last_modified" -> added = r.str().toLongOrNull() ?: 0L
                     else -> r.skipValue()
                 }
                 r.endObject()
-                if (id != 0) out += Item(id, name, icon, rating, ext.ifEmpty { "mp4" }.intern(), cat.intern(), epg)
+                if (id != 0) out += Item(id, name, icon, rating, ext.ifEmpty { "mp4" }.intern(), cat.intern(), epg, added)
             }
             r.endArray()
         }
@@ -113,11 +131,14 @@ class Xtream(server: String, private val user: String, private val pass: String)
         backdrop = o.optJSONArray("backdrop_path")?.optString(0).orEmpty(),
     )
 
-    suspend fun vodInfo(id: Int): Info = get(url("get_vod_info", "&vod_id=$id")) { s ->
+    suspend fun vodInfo(id: Int): Info = vodCache[id] ?: loadVod(id).also { vodCache[id] = it }
+    suspend fun seriesInfo(id: Int): SeriesInfo = seriesCache[id] ?: loadSeries(id).also { seriesCache[id] = it }
+
+    private suspend fun loadVod(id: Int): Info = get(url("get_vod_info", "&vod_id=$id")) { s ->
         infoOf(JSONObject(s.bufferedReader().readText()).optJSONObject("info") ?: JSONObject())
     }
 
-    suspend fun seriesInfo(id: Int): SeriesInfo = get(url("get_series_info", "&series_id=$id")) { s ->
+    private suspend fun loadSeries(id: Int): SeriesInfo = get(url("get_series_info", "&series_id=$id")) { s ->
         val o = JSONObject(s.bufferedReader().readText())
         val seasons = sortedMapOf<Int, List<Episode>>()
         val eps = o.optJSONObject("episodes")
@@ -199,7 +220,7 @@ class Xtream(server: String, private val user: String, private val pass: String)
 
     fun movieUrl(m: Item) = "$base/movie/${enc(user)}/${enc(pass)}/${m.id}.${m.ext}"
     fun episodeUrl(e: Episode) = "$base/series/${enc(user)}/${enc(pass)}/${e.id}.${e.ext}"
-    fun liveUrl(c: Item) = "$base/live/${enc(user)}/${enc(pass)}/${c.id}.m3u8"
+    fun liveUrl(c: Item) = "$base/live/${enc(user)}/${enc(pass)}/${c.id}.${if (Prefs.liveTs) "ts" else "m3u8"}"
 }
 
 private fun JsonReader.str(): String = when (peek()) {
