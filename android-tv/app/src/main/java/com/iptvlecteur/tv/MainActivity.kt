@@ -20,9 +20,10 @@ import androidx.compose.ui.graphics.Color
 
 sealed interface Route {
     data object Login : Route
-    data object Home : Route
-    data class Detail(val movie: Movie) : Route
-    data class Play(val movie: Movie) : Route
+    data object Main : Route
+    data class Detail(val kind: Kind, val item: Item) : Route
+    /** Lecture : un film, un épisode ou une chaîne (liste + position pour le zapping). */
+    data class Play(val back: Route, val title: String, val url: String, val zap: List<Item>? = null, val zapIndex: Int = 0) : Route
 }
 
 class MainActivity : ComponentActivity() {
@@ -49,22 +50,29 @@ fun App(prefs: android.content.SharedPreferences) {
         return Xtream(s, prefs.getString("user", "")!!, prefs.getString("pass", "")!!)
     }
     var api by remember { mutableStateOf(saved()) }
-    var route by remember { mutableStateOf<Route>(if (api == null) Route.Login else Route.Home) }
-    // l'état du catalogue survit aux allers-retours entre grille et fiche
-    val catalog = remember { Catalog() }
+    var route by remember { mutableStateOf<Route>(if (api == null) Route.Login else Route.Main) }
+    var tab by remember { mutableStateOf(Kind.VOD) }
+    // les catalogues survivent aux allers-retours entre grille, fiche et lecteur
+    val catalogs = remember { Kind.entries.associateWith { Catalog() } }
 
     when (val r = route) {
-        Route.Login -> LoginScreen(prefs) { api = saved(); route = Route.Home }
-        Route.Home -> HomeScreen(api!!, catalog, onOpen = { route = Route.Detail(it) }, onLogout = {
-            prefs.edit().clear().apply(); catalog.clear(); api = null; route = Route.Login
-        })
+        Route.Login -> LoginScreen(prefs) { api = saved(); route = Route.Main }
+        Route.Main -> MainScreen(api!!, tab, { tab = it }, catalogs,
+            onOpen = { kind, item ->
+                if (kind == Kind.LIVE) {
+                    val list = catalogs.getValue(Kind.LIVE).visible()
+                    route = Route.Play(Route.Main, item.name, api!!.liveUrl(item), list, list.indexOfFirst { it.id == item.id }.coerceAtLeast(0))
+                } else route = Route.Detail(kind, item)
+            },
+            onLogout = { prefs.edit().clear().apply(); catalogs.values.forEach { it.clear() }; api = null; route = Route.Login })
         is Route.Detail -> {
-            BackHandler { route = Route.Home }
-            DetailScreen(api!!, r.movie, onPlay = { route = Route.Play(r.movie) })
+            BackHandler { route = Route.Main }
+            if (r.kind == Kind.VOD) MovieDetail(api!!, r.item) { route = Route.Play(r, r.item.name, api!!.movieUrl(r.item)) }
+            else SeriesDetail(api!!, r.item) { ep -> route = Route.Play(r, "${r.item.name} · S${ep.season}E${ep.num}", api!!.episodeUrl(ep)) }
         }
         is Route.Play -> {
-            BackHandler { route = Route.Detail(r.movie) }
-            PlayerScreen(api!!.movieUrl(r.movie), r.movie.name)
+            BackHandler { route = r.back }
+            PlayerScreen(r.url, r.title, r.zap, r.zapIndex, liveUrl = { api!!.liveUrl(it) })
         }
     }
 }

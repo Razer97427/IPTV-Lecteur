@@ -1,21 +1,34 @@
 package com.iptvlecteur.tv
 
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.remember
+import android.view.KeyEvent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.delay
 
-/** Lecteur plein écran ExoPlayer : décodeurs de l'appareil (AC-3 / E-AC-3 compris). */
+/** Lecteur plein écran ExoPlayer : décodeurs de l'appareil (AC-3 / E-AC-3 compris). CH+/CH− zappent entre les chaînes. */
 @Composable
-fun PlayerScreen(url: String, title: String) {
+fun PlayerScreen(url: String, title: String, zap: List<Item>?, zapIndex: Int, liveUrl: (Item) -> String) {
     val ctx = LocalContext.current
+    var index by remember { mutableIntStateOf(zapIndex) }
+    var name by remember { mutableStateOf(title) }
+    var banner by remember { mutableStateOf(true) }
     val player = remember {
         ExoPlayer.Builder(ctx, DefaultRenderersFactory(ctx).setEnableDecoderFallback(true)).build().apply {
             setMediaItem(MediaItem.fromUri(url))
@@ -24,5 +37,31 @@ fun PlayerScreen(url: String, title: String) {
         }
     }
     DisposableEffect(Unit) { onDispose { player.release() } }
-    AndroidView(modifier = Modifier.fillMaxSize(), factory = { PlayerView(it).apply { this.player = player; useController = true; controllerShowTimeoutMs = 4000 } })
+    fun zapBy(d: Int) {
+        val l = zap ?: return
+        if (l.isEmpty()) return
+        index = (index + d + l.size) % l.size
+        val c = l[index]
+        name = c.name
+        banner = true
+        player.setMediaItem(MediaItem.fromUri(liveUrl(c)))
+        player.prepare()
+        player.playWhenReady = true
+    }
+    LaunchedEffect(name, banner) { if (banner) { delay(3000); banner = false } }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    Box(
+        Modifier.fillMaxSize().focusRequester(focus).focusTarget().onPreviewKeyEvent { e ->
+            if (zap == null || e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            when (e.nativeKeyEvent.keyCode) {
+                KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> { zapBy(-1); true }
+                KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> { zapBy(1); true }
+                else -> false
+            }
+        }
+    ) {
+        AndroidView(modifier = Modifier.fillMaxSize(), factory = { PlayerView(it).apply { this.player = player; useController = zap == null; controllerShowTimeoutMs = 4000 } })
+        if (banner) Text(name, color = Color.White, fontSize = 22.sp, modifier = Modifier.align(Alignment.TopStart).padding(32.dp).background(Color(0x99000000)).padding(horizontal = 14.dp, vertical = 8.dp))
+    }
 }
