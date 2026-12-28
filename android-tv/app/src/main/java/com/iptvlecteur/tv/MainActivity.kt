@@ -38,7 +38,7 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF8B6CFF), background = Color(0xFF07080D), surface = Color(0xFF141826))) {
-                Box(Modifier.fillMaxSize().background(Color(0xFF07080D))) { App(prefs) }
+                Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF0B0D1C), Color(0xFF07080D), Color(0xFF10102A))))) { App(prefs) }
             }
         }
     }

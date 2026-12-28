@@ -22,6 +22,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -54,16 +56,18 @@ class Catalog {
 
 private val Accent = Color(0xFF8B6CFF)
 private val Muted = Color(0xFFAAB0C5)
-private val Panel = Color(0xFF232942)
+private val Panel = Color(0xFF1B2036)
 
-/** Bordure visible quand l'élément a le focus de la télécommande. */
+/** Focus de la télécommande : léger zoom animé et liseré clair. */
 @Composable
-fun Modifier.tvFocus(shape: RoundedCornerShape = RoundedCornerShape(12.dp), onFocused: (() -> Unit)? = null, onClick: () -> Unit): Modifier {
+fun Modifier.tvFocus(shape: RoundedCornerShape = RoundedCornerShape(14.dp), onFocused: (() -> Unit)? = null, zoom: Float = 1.05f, onClick: () -> Unit): Modifier {
     var focused by remember { mutableStateOf(false) }
+    val scale by androidx.compose.animation.core.animateFloatAsState(if (focused) zoom else 1f, androidx.compose.animation.core.tween(140), label = "focus")
     return this
         .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused?.invoke() }
+        .graphicsLayer { scaleX = scale; scaleY = scale }
         .clip(shape)
-        .border(BorderStroke(if (focused) 3.dp else 0.dp, if (focused) Color.White else Color.Transparent), shape)
+        .border(BorderStroke(if (focused) 2.5.dp else 0.dp, if (focused) Color(0xFFEDE7FF) else Color.Transparent), shape)
         .clickable(onClick = onClick)
         .focusable()
 }
@@ -101,11 +105,12 @@ fun LoginScreen(prefs: SharedPreferences, done: () -> Unit) {
 @Composable
 fun MainScreen(api: Xtream, tab: Kind, setTab: (Kind) -> Unit, catalogs: Map<Kind, Catalog>, onPlayLive: (Item) -> Unit, onPlayFile: (String, String) -> Unit, onOpen: (Kind, Item) -> Unit, onLogout: () -> Unit) {
     Row(Modifier.fillMaxSize()) {
-        Column(Modifier.width(200.dp).fillMaxHeight().background(Color(0xFF0C0F1A)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("IPTV Lecteur", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.padding(bottom = 16.dp))
-            Kind.entries.forEach { k -> RailItem(k.label, tab == k) { setTab(k) } }
+        Column(Modifier.width(220.dp).fillMaxHeight().background(Brush.verticalGradient(listOf(Color(0xFF10142A), Color(0xFF080A14)))).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("IPTV", color = Accent, fontWeight = FontWeight.ExtraBold, fontSize = 26.sp, letterSpacing = 2.sp)
+            Text("LECTEUR", color = Color.White, fontWeight = FontWeight.Light, fontSize = 13.sp, letterSpacing = 6.sp, modifier = Modifier.padding(bottom = 20.dp))
+            Kind.entries.forEach { k -> RailItem(k.label, tab == k, icon(k)) { setTab(k) } }
             Spacer(Modifier.weight(1f))
-            RailItem("Déconnexion", false, onLogout)
+            RailItem("Déconnexion", false, "🚪", onLogout)
         }
         Box(Modifier.weight(1f).fillMaxHeight()) {
             key(tab) {
@@ -120,9 +125,14 @@ fun MainScreen(api: Xtream, tab: Kind, setTab: (Kind) -> Unit, catalogs: Map<Kin
     }
 }
 
+private fun icon(k: Kind) = when (k) { Kind.VOD -> "🎬"; Kind.SERIES -> "📺"; Kind.LIVE -> "📡"; Kind.GUIDE -> "🗓"; Kind.DOWNLOADS -> "📥"; Kind.SETTINGS -> "🛠" }
+
 @Composable
-fun RailItem(label: String, on: Boolean, onClick: () -> Unit) {
-    Box(Modifier.fillMaxWidth().background(if (on) Panel else Color.Transparent, RoundedCornerShape(10.dp)).tvFocus(RoundedCornerShape(10.dp), onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp)) {
+fun RailItem(label: String, on: Boolean, ic: String = "", onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().background(if (on) Brush.horizontalGradient(listOf(Accent.copy(alpha = .35f), Color.Transparent)) else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)), RoundedCornerShape(12.dp))
+        .tvFocus(RoundedCornerShape(12.dp), zoom = 1.03f, onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(ic, fontSize = 17.sp, modifier = Modifier.width(24.dp))
         Text(label, color = if (on) Color.White else Muted, fontSize = 16.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
     }
 }
@@ -157,7 +167,7 @@ fun Browse(api: Xtream, kind: Kind, cat: Catalog, onOpen: (Item) -> Unit) {
         }
         Spacer(Modifier.height(8.dp))
         LazyVerticalGrid(
-            columns = if (live) GridCells.Adaptive(220.dp) else GridCells.Adaptive(160.dp), state = grid,
+            columns = if (live) GridCells.Adaptive(220.dp) else GridCells.Adaptive(160.dp), state = grid, contentPadding = PaddingValues(8.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier.weight(1f).fillMaxWidth()
         ) {
@@ -190,19 +200,20 @@ fun NowNext(api: Xtream, ch: Item?) {
 
 @Composable
 fun Chip(label: String, on: Boolean, onClick: () -> Unit) {
-    Box(Modifier.background(if (on) Accent else Panel, RoundedCornerShape(20.dp)).tvFocus(RoundedCornerShape(20.dp), onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Text(label, color = Color.White, fontSize = 14.sp, maxLines = 1)
+    Box(Modifier.background(if (on) Accent else Panel, RoundedCornerShape(20.dp)).tvFocus(RoundedCornerShape(20.dp), zoom = 1.06f, onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text(label, color = Color.White, fontSize = 14.sp, maxLines = 1, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
     }
 }
 
 @Composable
 fun ItemCard(m: Item, live: Boolean, modifier: Modifier, onFocused: () -> Unit, onClick: () -> Unit) {
-    Column(modifier.tvFocus(onFocused = onFocused, onClick = onClick)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(if (live) 16f / 9f else 2f / 3f).background(Color(0xFF141826))) {
-            AsyncImage(model = m.icon, contentDescription = null, contentScale = if (live) ContentScale.Fit else ContentScale.Crop, modifier = Modifier.fillMaxSize().padding(if (live) 14.dp else 0.dp))
-            if (!live && m.rating > 0) Text("★ ${"%.1f".format(m.rating)}", color = Color(0xFFFFD166), fontSize = 12.sp, modifier = Modifier.padding(6.dp).background(Color(0xAA000000), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
+    val shape = RoundedCornerShape(14.dp)
+    Box(modifier.tvFocus(shape, onFocused = onFocused, onClick = onClick).aspectRatio(if (live) 16f / 9f else 2f / 3f).background(Color(0xFF141826))) {
+        AsyncImage(model = m.icon, contentDescription = null, contentScale = if (live) ContentScale.Fit else ContentScale.Crop, modifier = Modifier.fillMaxSize().padding(if (live) 22.dp else 0.dp))
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xEE05060B)))).padding(start = 10.dp, end = 10.dp, top = 28.dp, bottom = 8.dp)) {
+            Text(m.name.substringAfter("| ", m.name), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        Text(m.name, color = Color.White, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(6.dp))
+        if (!live && m.rating > 0) Text("★ ${"%.1f".format(m.rating)}", color = Color(0xFFFFD166), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.TopStart).padding(8.dp).background(Color(0xBB000000), RoundedCornerShape(8.dp)).padding(horizontal = 7.dp, vertical = 3.dp))
     }
 }
 
