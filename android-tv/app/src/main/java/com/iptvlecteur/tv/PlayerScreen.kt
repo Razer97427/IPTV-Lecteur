@@ -29,14 +29,26 @@ fun PlayerScreen(url: String, title: String, zap: List<Item>?, zapIndex: Int, li
     var index by remember { mutableIntStateOf(zapIndex) }
     var name by remember { mutableStateOf(title) }
     var banner by remember { mutableStateOf(true) }
+    var err by remember { mutableStateOf<String?>(null) }
     val player = remember {
         ExoPlayer.Builder(ctx, DefaultRenderersFactory(ctx).setEnableDecoderFallback(true)).build().apply {
-            setMediaItem(MediaItem.fromUri(url))
+            if (url.startsWith("remote://")) {
+                val cfg = StoreCfg.load(ctx)
+                val name = url.removePrefix("remote://")
+                setMediaSource(androidx.media3.exoplayer.source.ProgressiveMediaSource.Factory(androidx.media3.datasource.DataSource.Factory { RemoteDataSource(cfg, name) }).createMediaSource(MediaItem.fromUri(url)))
+            } else setMediaItem(MediaItem.fromUri(url))
             prepare()
             playWhenReady = true
         }
     }
-    DisposableEffect(Unit) { onDispose { player.release() } }
+    DisposableEffect(Unit) {
+        val l = object : androidx.media3.common.Player.Listener {
+            override fun onPlayerError(e: androidx.media3.common.PlaybackException) { err = (e.cause?.message ?: e.message ?: e.errorCodeName) }
+            override fun onPlaybackStateChanged(state: Int) { if (state == androidx.media3.common.Player.STATE_READY) err = null }
+        }
+        player.addListener(l)
+        onDispose { player.removeListener(l); player.release() }
+    }
     fun zapBy(d: Int) {
         val l = zap ?: return
         if (l.isEmpty()) return
@@ -62,6 +74,7 @@ fun PlayerScreen(url: String, title: String, zap: List<Item>?, zapIndex: Int, li
         }
     ) {
         AndroidView(modifier = Modifier.fillMaxSize(), factory = { PlayerView(it).apply { this.player = player; useController = zap == null; controllerShowTimeoutMs = 4000 } })
+        err?.let { Text("Lecture impossible : $it", color = Color(0xFFFFB4AB), fontSize = 18.sp, modifier = Modifier.align(Alignment.Center).background(Color(0xCC000000)).padding(16.dp)) }
         if (banner) Text(name, color = Color.White, fontSize = 22.sp, modifier = Modifier.align(Alignment.TopStart).padding(32.dp).background(Color(0x99000000)).padding(horizontal = 14.dp, vertical = 8.dp))
     }
 }

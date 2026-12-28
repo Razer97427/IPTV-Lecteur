@@ -112,6 +112,7 @@ fun MainScreen(api: Xtream, tab: Kind, setTab: (Kind) -> Unit, catalogs: Map<Kin
                 when (tab) {
                     Kind.GUIDE -> GuideScreen(api, catalogs.getValue(Kind.LIVE), catalogs.getValue(Kind.GUIDE), onPlayLive)
                     Kind.DOWNLOADS -> DownloadsScreen(onPlayFile)
+                    Kind.SETTINGS -> SettingsScreen()
                     else -> Browse(api, tab, catalogs.getValue(tab)) { onOpen(tab, it) }
                 }
             }
@@ -356,7 +357,7 @@ fun DownloadsScreen(onPlayFile: (String, String) -> Unit) {
                     val label = when (r.state) { "done" -> "▶ Lire"; "downloading", "queued" -> "⏸ Pause"; else -> "↻ Reprendre" }
                     Box(Modifier.background(Accent, RoundedCornerShape(10.dp)).tvFocus(RoundedCornerShape(10.dp), onClick = {
                         when (r.state) {
-                            "done" -> onPlayFile(r.title, android.net.Uri.fromFile(Downloads.fileOf(r)).toString())
+                            "done" -> onPlayFile(r.title, if (r.remote) "remote://${r.file}" else android.net.Uri.fromFile(Downloads.fileOf(r)).toString())
                             "downloading", "queued" -> Downloads.pause(r.id)
                             else -> Downloads.resume(r.id)
                         }
@@ -366,4 +367,53 @@ fun DownloadsScreen(onPlayFile: (String, String) -> Unit) {
             }
         }
     }
+}
+
+@Composable
+fun SettingsScreen() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { StoreCfg.prefs(ctx) }
+    var cfg by remember { mutableStateOf(StoreCfg.load(ctx)) }
+    var msg by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    fun upd(n: StoreCfg) { cfg = n; n.save(prefs) }
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item { Text("Réglages", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White) }
+        item { Text("Où enregistrer les téléchargements", color = Muted) }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Chip("Sur cet appareil", cfg.store == "local") { upd(cfg.copy(store = "local")) }
+                Chip("Partage SMB", cfg.store == "smb") { upd(cfg.copy(store = "smb")) }
+                Chip("Partage NFS", cfg.store == "nfs") { upd(cfg.copy(store = "nfs")) }
+            }
+        }
+        if (cfg.remote) {
+            val nfs = cfg.store == "nfs"
+            item { Field("Adresse du serveur (ex. 192.168.1.10)", cfg.host) { upd(cfg.copy(host = it)) } }
+            item { Field(if (nfs) "Dossier exporté (ex. /volume1/media)" else "Nom du partage", cfg.share) { upd(cfg.copy(share = it)) } }
+            item { Field("Sous-dossier", cfg.dir) { upd(cfg.copy(dir = it)) } }
+            item { Field(if (nfs) "Utilisateur uid:gid (ex. 0:0)" else "Utilisateur", cfg.user) { upd(cfg.copy(user = it)) } }
+            if (!nfs) item { Field("Mot de passe", cfg.pass, secret = true) { upd(cfg.copy(pass = it)) } }
+            item {
+                Box(Modifier.background(Accent, RoundedCornerShape(12.dp)).tvFocus(onClick = {
+                    if (busy) return@tvFocus
+                    busy = true; msg = "Test en cours…"
+                    val c = cfg
+                    scope.launch {
+                        msg = try { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { RemoteStore(c).use { it.test() } } }
+                        catch (e: Throwable) { "Échec : ${e.message ?: e.javaClass.simpleName}" }
+                        busy = false
+                    }
+                }).padding(horizontal = 24.dp, vertical = 12.dp)) { Text("Tester la connexion", color = Color.White, fontWeight = FontWeight.SemiBold) }
+            }
+            item { Text(msg, color = if (msg.startsWith("Échec")) Color(0xFFFFB4AB) else Color(0xFF9BE8A8)) }
+        } else item { Text("Les films et épisodes sont enregistrés dans la mémoire de l'appareil.", color = Muted) }
+    }
+}
+
+@Composable
+fun Field(label: String, value: String, secret: Boolean = false, onChange: (String) -> Unit) {
+    OutlinedTextField(value, onChange, label = { Text(label) }, singleLine = true, modifier = Modifier.width(520.dp),
+        visualTransformation = if (secret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None)
 }

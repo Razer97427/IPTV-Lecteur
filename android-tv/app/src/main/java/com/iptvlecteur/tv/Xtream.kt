@@ -12,7 +12,7 @@ import java.io.InputStreamReader
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
-enum class Kind(val label: String) { VOD("Films"), SERIES("Séries"), LIVE("Chaînes"), GUIDE("Guide TV"), DOWNLOADS("Hors-ligne") }
+enum class Kind(val label: String) { VOD("Films"), SERIES("Séries"), LIVE("Chaînes"), GUIDE("Guide TV"), DOWNLOADS("Hors-ligne"), SETTINGS("Réglages") }
 
 /** Un film, une série ou une chaîne (champs minimaux : un catalogue peut compter des dizaines de milliers d'entrées). */
 data class Item(val id: Int, val name: String, val icon: String, val rating: Float, val ext: String, val cat: String, val epg: String = "")

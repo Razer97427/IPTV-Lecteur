@@ -2,3 +2,19 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+-dontwarn javax.el.**
+-dontwarn org.ietf.jgss.**
+-dontwarn sun.security.**
+-dontwarn javax.security.**
+-dontwarn org.slf4j.**
+-keep class com.emc.ecs.nfsclient.** { *; }
+-keep class com.hierynomus.** { *; }
+-keep class org.jboss.netty.** { *; }
+-dontwarn org.jboss.netty.**
+-dontwarn org.apache.commons.**
+-dontwarn org.apache.log4j.**
+-dontwarn org.jboss.**
+-dontwarn com.google.protobuf.**
+-dontwarn org.eclipse.jetty.**
+-dontwarn javassist.**
+-dontwarn sun.misc.**

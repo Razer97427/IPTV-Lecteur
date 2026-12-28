@@ -13,11 +13,12 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.util.concurrent.TimeUnit
 
-data class DlRec(val id: String, val title: String, val url: String, val icon: String, val file: String, val total: Long = 0, val done: Long = 0, val state: String = "queued", val error: String = "")
+data class DlRec(val id: String, val title: String, val url: String, val icon: String, val file: String, val total: Long = 0, val done: Long = 0, val state: String = "queued", val error: String = "", val remote: Boolean = false)
 
 /** Téléchargements avec pause et reprise (stockage de l'appareil). */
 object Downloads {
     val recs = mutableStateListOf<DlRec>()
+    private lateinit var app: Context
     private lateinit var dir: File
     private lateinit var index: File
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -27,6 +28,7 @@ object Downloads {
 
     fun init(ctx: Context) {
         if (::dir.isInitialized) return
+        app = ctx.applicationContext
         dir = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "downloads").also { it.mkdirs() }
         index = File(dir.parentFile, "downloads.json")
         runCatching {
@@ -34,14 +36,14 @@ object Downloads {
             for (i in 0 until a.length()) {
                 val o = a.getJSONObject(i)
                 val st = o.optString("state").let { if (it == "downloading" || it == "queued") "paused" else it }
-                recs += DlRec(o.getString("id"), o.getString("title"), o.getString("url"), o.optString("icon"), o.getString("file"), o.optLong("total"), o.optLong("done"), st, o.optString("error"))
+                recs += DlRec(o.getString("id"), o.getString("title"), o.getString("url"), o.optString("icon"), o.getString("file"), o.optLong("total"), o.optLong("done"), st, o.optString("error"), o.optBoolean("remote"))
             }
         }
     }
 
     private fun save() {
         val a = JSONArray()
-        recs.forEach { a.put(JSONObject().put("id", it.id).put("title", it.title).put("url", it.url).put("icon", it.icon).put("file", it.file).put("total", it.total).put("done", it.done).put("state", it.state).put("error", it.error)) }
+        recs.forEach { a.put(JSONObject().put("id", it.id).put("title", it.title).put("url", it.url).put("icon", it.icon).put("file", it.file).put("total", it.total).put("done", it.done).put("state", it.state).put("error", it.error).put("remote", it.remote)) }
         runCatching { index.writeText(a.toString()) }
     }
 
@@ -56,7 +58,7 @@ object Downloads {
         if (recs.any { it.url == url && it.state != "error" }) return
         val id = java.util.UUID.randomUUID().toString().take(8)
         val safe = title.map { if (it.isLetterOrDigit() || it in " -_.") it else ' ' }.joinToString("").trim().take(70)
-        val rec = DlRec(id, title, url, icon, "$safe [$id].$ext")
+        val rec = DlRec(id, title, url, icon, "$safe [$id].$ext", remote = StoreCfg.load(app).remote)
         recs.add(0, rec)
         save()
         run(id)
@@ -72,7 +74,10 @@ object Downloads {
     fun remove(id: String) {
         jobs[id]?.cancel()
         val r = recs.firstOrNull { it.id == id } ?: return
-        scope.launch { fileOf(r).delete(); File(dir, r.file + ".part").delete() }
+        scope.launch {
+            fileOf(r).delete(); File(dir, r.file + ".part").delete()
+            if (r.remote) runCatching { RemoteStore(StoreCfg.load(app)).use { it.delete(r.file) } }
+        }
         recs.removeAll { it.id == id }
         save()
     }
@@ -91,6 +96,41 @@ object Downloads {
 
     private suspend fun download(id: String) {
         val rec = recs.first { it.id == id }
+        if (rec.remote) downloadRemote(rec) else downloadLocal(rec)
+    }
+
+    private suspend fun downloadRemote(rec: DlRec) {
+        val id = rec.id
+        RemoteStore(StoreCfg.load(app)).use { store ->
+            store.mkdirs()
+            val have = store.size(rec.file).coerceAtLeast(0)
+            val req = Request.Builder().url(rec.url).header("User-Agent", "VLC/3.0.20 LibVLC/3.0.20").apply { if (have > 0) header("Range", "bytes=$have-") }.build()
+            http.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) error("Le serveur a répondu ${r.code}")
+                var offset = if (r.code == 206) have else 0L
+                val total = (r.body.contentLength().takeIf { it > 0 } ?: 0L) + offset
+                withContext(Dispatchers.Main) { upd(id) { it.copy(state = "downloading", total = total, done = offset) } }
+                store.writer(rec.file, offset).use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    val src = r.body.byteStream()
+                    var last = System.currentTimeMillis()
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val n = src.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        offset += n
+                        val now = System.currentTimeMillis()
+                        if (now - last > 500) { last = now; val d = offset; withContext(Dispatchers.Main) { upd(id) { it.copy(done = d) } } }
+                    }
+                }
+                withContext(Dispatchers.Main) { upd(id) { it.copy(done = offset, total = offset, state = "done") }; save() }
+            }
+        }
+    }
+
+    private suspend fun downloadLocal(rec: DlRec) {
+        val id = rec.id
         val part = File(dir, rec.file + ".part")
         var offset = if (part.exists()) part.length() else 0L
         val req = Request.Builder().url(rec.url).header("User-Agent", "VLC/3.0.20 LibVLC/3.0.20").apply { if (offset > 0) header("Range", "bytes=$offset-") }.build()

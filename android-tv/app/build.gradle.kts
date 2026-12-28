@@ -44,4 +44,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")
+    implementation("com.hierynomus:smbj:0.14.0")
+    implementation("com.emc.ecs:nfs-client:1.0.3")
+    implementation("org.slf4j:slf4j-android:1.7.36")
 }
