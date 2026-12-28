@@ -193,23 +193,26 @@ class Xtream(server: String, private val user: String, private val pass: String)
 
     /**
      * Guide XMLTV du fournisseur, lu en flux : on ne garde que les programmes des chaînes demandées
-     * entre « maintenant − 1 h » et « maintenant + 10 h ».
+     * entre « maintenant − 1 h » et « maintenant + 10 h ». onProgress : Mo lus et ce qui est déjà connu, tous les 3 Mo.
      */
-    suspend fun guide(wanted: Set<String>, onProgress: (Int) -> Unit = {}): Map<String, List<Programme>> =
+    suspend fun guide(wanted: Set<String>, onProgress: (Int, Map<String, List<Programme>>) -> Unit = { _, _ -> }): Map<String, List<Programme>> =
         get("$base/xmltv.php?username=${enc(user)}&password=${enc(pass)}") { s ->
             val now = System.currentTimeMillis() / 1000
             val from = now - 3600; val to = now + 10 * 3600
             val out = HashMap<String, ArrayList<Programme>>()
             val p = android.util.Xml.newPullParser()
             // certains serveurs font précéder le XML d'un BOM UTF-8 : le parseur le refuse
-            val bin = java.io.BufferedInputStream(s, 8192)
+            var read = 0L; var step = 0L
+            val counted = object : java.io.FilterInputStream(s) {
+                override fun read(b: ByteArray, off: Int, len: Int) = super.read(b, off, len).also { if (it > 0) read += it }
+            }
+            val bin = java.io.BufferedInputStream(counted, 8192)
             bin.mark(3)
             val head = ByteArray(3)
             val got = bin.read(head)
             if (!(got == 3 && head[0] == 0xEF.toByte() && head[1] == 0xBB.toByte() && head[2] == 0xBF.toByte())) bin.reset()
             p.setInput(InputStreamReader(bin, "UTF-8"))
             var ev = p.eventType
-            var kept = 0
             while (ev != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
                 if (ev == org.xmlpull.v1.XmlPullParser.START_TAG && p.name == "programme") {
                     val ch = p.getAttributeValue(null, "channel") ?: ""
@@ -227,7 +230,8 @@ class Xtream(server: String, private val user: String, private val pass: String)
                             else if (keep && p.name == "desc" && desc.isEmpty()) desc = p.nextText().also { depth-- }
                         } else if (ev == org.xmlpull.v1.XmlPullParser.END_TAG) depth--
                     }
-                    if (keep) { out.getOrPut(ch) { ArrayList() } += Programme(title, st, en, desc); if (++kept % 500 == 0) onProgress(kept) }
+                    if (keep) { out.getOrPut(ch) { ArrayList() } += Programme(title, st, en, desc) }
+                    if (read - step > 3_000_000) { step = read; onProgress((read / 1_000_000).toInt(), out.mapValues { (_, l) -> l.sortedBy { it.start } }) }
                 }
                 ev = p.next()
             }

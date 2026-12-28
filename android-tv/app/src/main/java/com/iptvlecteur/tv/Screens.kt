@@ -528,20 +528,14 @@ fun SeriesDetail(api: Xtream, cat: Catalog, s: Item, onOpen: (Item) -> Unit, onP
 
 @Composable
 fun GuideScreen(api: Xtream, live: Catalog, guide: Catalog, onPlay: (Item) -> Unit) {
-    var data by remember { mutableStateOf(GuideCache.get(api)) }
+    val data = GuideCache.of(api)
     var picker by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf("Chargement du guide…") }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) {
-        try {
-            live.ensure(ctx, api, Kind.LIVE)
-            if (data != null) return@LaunchedEffect
-            val wanted = live.items.map { it.epg }.filter { it.isNotEmpty() }.toHashSet()
-            data = api.guide(wanted) { status = "Chargement du guide… $it programmes" }.also { GuideCache.put(api, it) }
-            if (data!!.isEmpty()) status = "Le fournisseur ne propose pas de guide."
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { status = e.message ?: "Guide indisponible" }
+        live.ensure(ctx, api, Kind.LIVE)
+        GuideCache.load(api, live.items.map { it.epg }.filter { it.isNotEmpty() }.toHashSet())
     }
-    val shown = remember(live.items, live.cat, data) { live.visible().filter { data?.containsKey(it.epg) == true } }
+    val shown = remember(live.items, live.cat, data) { live.visible().filter { data.containsKey(it.epg) } }
     val fmt = remember { SimpleDateFormat("HH:mm", Locale.FRANCE) }
     val first = remember { FocusRequester() }
     LaunchedEffect(shown.isNotEmpty(), live.cat, picker) { if (shown.isNotEmpty() && !picker) { delay(60); runCatching { first.requestFocus() } } }
@@ -549,7 +543,7 @@ fun GuideScreen(api: Xtream, live: Catalog, guide: Catalog, onPlay: (Item) -> Un
     Column(Modifier.fillMaxSize().blockedWhen(picker).padding(horizontal = 28.dp, vertical = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("Guide TV", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
-            Text(if (data == null || data!!.isEmpty()) status else "${shown.size} chaînes avec programmes", color = Muted)
+            Text((if (shown.isEmpty()) "" else "${shown.size} chaînes  ·  ") + GuideCache.status, color = Muted, maxLines = 1)
             Spacer(Modifier.weight(1f))
             Pill("☰  " + (live.cats.firstOrNull { it.id == live.cat }?.name ?: "Catégories").take(26), live.cat.isNotEmpty()) { picker = true }
         }
@@ -558,7 +552,7 @@ fun GuideScreen(api: Xtream, live: Catalog, guide: Catalog, onPlay: (Item) -> Un
         Spacer(Modifier.height(8.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
             items(shown, key = { it.id }) { ch ->
-                val list = data!![ch.epg].orEmpty()
+                val list = data[ch.epg].orEmpty()
                 val now = System.currentTimeMillis() / 1000
                 val cur = list.firstOrNull { it.start <= now && it.stop > now }
                 val nxt = list.firstOrNull { it.start >= (cur?.stop ?: now) }
@@ -581,11 +575,36 @@ fun GuideScreen(api: Xtream, live: Catalog, guide: Catalog, onPlay: (Item) -> Un
     }
 }
 
-/** Le guide pèse lourd (plus d'une minute de chargement) : on le garde deux heures en mémoire. */
+/**
+ * Le guide pèse lourd (plus d'une minute de chargement) : il se charge en arrière-plan, même si on change d'onglet,
+ * s'affiche au fur et à mesure et reste deux heures en mémoire.
+ */
 object GuideCache {
-    private var id = ""; private var at = 0L; private var data: Map<String, List<Programme>>? = null
-    fun get(api: Xtream) = data?.takeIf { id == api.id && System.currentTimeMillis() - at < 2 * 3600_000L }
-    fun put(api: Xtream, d: Map<String, List<Programme>>) { if (d.isNotEmpty()) { id = api.id; at = System.currentTimeMillis(); data = d } }
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
+    private var job: kotlinx.coroutines.Job? = null
+    private var id by mutableStateOf("")
+    private var at = 0L
+    private var data by mutableStateOf<Map<String, List<Programme>>>(emptyMap())
+    var status by mutableStateOf(""); private set
+
+    fun of(api: Xtream): Map<String, List<Programme>> = if (id == api.id) data else emptyMap()
+
+    fun load(api: Xtream, wanted: Set<String>) {
+        val same = id == api.id
+        if (same && (job?.isActive == true || data.isNotEmpty() && System.currentTimeMillis() - at < 2 * 3600_000L)) return
+        if (wanted.isEmpty()) { status = "Aucune chaîne avec guide."; return }
+        job?.cancel()
+        if (!same) data = emptyMap()
+        id = api.id; status = "Chargement du guide…"
+        val old = data.isNotEmpty()
+        job = scope.launch {
+            try {
+                val d = api.guide(wanted) { mb, part -> scope.launch { if (id == api.id && job?.isActive == true) { status = "chargement… $mb Mo"; if (!old) data = part } } }
+                data = d; at = System.currentTimeMillis()
+                status = if (d.isEmpty()) "Le fournisseur ne propose pas de guide." else "guide à jour"
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { status = "Guide interrompu : ${e.message ?: "erreur"}" }
+        }
+    }
 }
 
 @Composable

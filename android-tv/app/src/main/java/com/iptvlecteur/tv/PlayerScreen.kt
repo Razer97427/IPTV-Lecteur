@@ -59,6 +59,18 @@ object SleepTimer {
     fun set(min: Int) { atEnd = false; at = if (min == 0) 0 else System.currentTimeMillis() + min * 60_000L }
 }
 
+/** Erreur de lecture dite simplement ; le code reste entre parenthèses pour pouvoir chercher. */
+private fun playError(e: PlaybackException, live: Boolean): String {
+    val http = generateSequence<Throwable>(e) { it.cause }.filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+    return when (e.errorCode) {
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Le serveur ne répond pas. Vérifie la connexion internet."
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> if (http == 401 || http == 403) "Accès refusé par le serveur : abonnement expiré ou déjà utilisé sur un autre appareil. ($http)" else if (live) "Cette chaîne ne répond pas pour le moment. ($http)" else "Cette vidéo n'est pas disponible sur le serveur. ($http)"
+        in 3000..3999 -> if (live) "Cette chaîne ne diffuse rien pour le moment. (${e.errorCode})" else "Ce fichier est illisible. (${e.errorCode})"
+        in 4000..4999 -> "Cet appareil ne sait pas décoder cette vidéo. (${e.errorCode})"
+        else -> "Lecture impossible. (${e.errorCodeName})"
+    }
+}
+
 private fun language(code: String): String {
     val l = Locale.forLanguageTag(code)
     return l.getDisplayLanguage(Locale.FRENCH).ifEmpty { code }.replaceFirstChar { it.uppercase() }
@@ -205,7 +217,7 @@ fun PlayerScreen(api: Xtream, url: String, title: String, zap: List<Item>?, zapI
             v.subtitleView?.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * Prefs.subSize / 100f)
         })
         err?.let { e ->
-            val t = if (retry && tries < 5) "Flux interrompu, nouvelle tentative…" else "Lecture impossible : ${e.cause?.message ?: e.message ?: e.errorCodeName}"
+            val t = if (retry && tries < 5) "Flux interrompu, nouvelle tentative…" else playError(e, live)
             Text(t, color = Color(0xFFFFB4AB), fontSize = 18.sp, modifier = Modifier.align(Alignment.Center).background(Color(0xCC000000), RoundedCornerShape(10.dp)).padding(16.dp))
         }
         if (seek.isNotEmpty()) Text(seek, color = Color.White, fontSize = 24.sp, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 60.dp).background(Color(0xB3000000), RoundedCornerShape(12.dp)).padding(horizontal = 20.dp, vertical = 10.dp))

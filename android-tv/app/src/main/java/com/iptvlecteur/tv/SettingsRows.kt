@@ -7,6 +7,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -187,7 +188,14 @@ fun PinPad(title: String, check: (String) -> Boolean, onClose: () -> Unit, onOk:
     }
     Dialog(onDismissRequest = onClose) {
         LaunchedEffect(Unit) { delay(60); runCatching { f.requestFocus() } }
-        Column(Modifier.background(Color(0xFF141830), RoundedCornerShape(18.dp)).padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        // les touches chiffres de la télécommande marchent aussi
+        val digits = Modifier.onPreviewKeyEvent { e ->
+            val n = e.nativeKeyEvent
+            val c = when (n.keyCode) { in 7..16 -> '0' + (n.keyCode - 7); in 144..153 -> '0' + (n.keyCode - 144); else -> null }
+            if (c != null && n.action == android.view.KeyEvent.ACTION_DOWN && n.repeatCount == 0) press(c)
+            c != null
+        }
+        Column(digits.background(Color(0xFF141830), RoundedCornerShape(18.dp)).padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Text(if (wrong) "Code incorrect" else "●".repeat(code.length) + "○".repeat(4 - code.length), color = if (wrong) Color(0xFFFFB4AB) else Accent, fontSize = 20.sp, letterSpacing = if (wrong) 0.sp else 6.sp)
             for (r in listOf("123", "456", "789", "✕0⌫")) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
