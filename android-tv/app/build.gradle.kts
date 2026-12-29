@@ -21,7 +21,7 @@ android {
         minSdk = 24
         targetSdk = 36
         // la version vient du tag GitHub (-PappVersion=0.2.0) ; versionCode = major*10000 + minor*100 + patch
-        val v = (project.findProperty("appVersion") as String?) ?: "0.5.0"
+        val v = (project.findProperty("appVersion") as String?) ?: "0.5.1"
         val n = v.split(".").map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
         versionCode = n.getOrElse(0) { 0 } * 10000 + n.getOrElse(1) { 0 } * 100 + n.getOrElse(2) { 0 }
         versionName = v
