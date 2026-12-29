@@ -222,7 +222,7 @@ private fun Banner(
             when (s.kind) {
                 Kind.VOD -> SpotInfo(s.item, Tmdb.fill(Kind.VOD, s.item, api.vodInfo(s.item.id)))
                 Kind.SERIES -> api.seriesInfo(s.item.id).let { SpotInfo(s.item, Tmdb.fill(Kind.SERIES, s.item, it.info), it.seasons.size) }
-                else -> SpotInfo(s.item, progs = NowCache.get(api, s.item.id))
+                else -> SpotInfo(s.item, progs = NowCache.complete(api, s.item, NowCache.get(api, s.item.id)))
             }
         } catch (e: CancellationException) { throw e } catch (e: Exception) { SpotInfo(s.item) }
     }

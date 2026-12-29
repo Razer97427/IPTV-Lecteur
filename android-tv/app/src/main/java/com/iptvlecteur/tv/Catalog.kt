@@ -123,8 +123,8 @@ class Catalog {
         updatedAt = d.at; loaded = true
     }
 
-    /** Identifiants de guide de toutes les chaînes, catégories masquées comprises. */
-    fun epgIds(): Set<String> = (data?.items ?: items).mapNotNullTo(HashSet()) { it.epg.ifEmpty { null } }
+    /** Tout le catalogue, catégories masquées comprises. */
+    fun everyItem(): List<Item> = data?.items ?: items
 
     private var titles: Map<String, Item>? = null
     /** Éléments du catalogue qui portent l'un de ces titres, dans l'ordre demandé. */

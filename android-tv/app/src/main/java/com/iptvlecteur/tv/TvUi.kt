@@ -67,19 +67,21 @@ fun MenuRow(label: String, on: Boolean, m: Modifier = Modifier, onClick: () -> U
     Btn((if (on) "✓  " else "") + label, m.fillMaxWidth(), on = on, size = 15, fill = true, onClick = onClick)
 }
 
-/** Saisie d'un nom court. */
+fun isWebUrl(t: String) = runCatching { java.net.URI(t.trim()).let { (it.scheme == "http" || it.scheme == "https") && !it.host.isNullOrEmpty() } }.getOrDefault(false)
+
+/** Saisie d'un nom court ou d'une adresse. */
 @Composable
-fun NameBox(title: String, initial: String, onClose: () -> Unit, onOk: (String) -> Unit) {
+fun NameBox(title: String, initial: String, onClose: () -> Unit, max: Int = 20, address: Boolean = false, onOk: (String) -> Unit) {
     var t by remember { mutableStateOf(initial) }
     val f = remember { FocusRequester() }
     TvDialog(onClose, Alignment.TopCenter) {
         LaunchedEffect(Unit) { delay(60); runCatching { f.requestFocus() } }
         Column(Modifier.padding(top = 60.dp).background(Sheet, RoundedCornerShape(14.dp)).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-            OutlinedTextField(t, { t = it.take(20) }, singleLine = true, modifier = Modifier.width(420.dp).focusRequester(f),
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done))
+            OutlinedTextField(t, { t = it.take(max) }, singleLine = true, modifier = Modifier.width(if (address) 620.dp else 420.dp).focusRequester(f),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = if (address) androidx.compose.ui.text.input.KeyboardType.Uri else androidx.compose.ui.text.input.KeyboardType.Text, imeAction = androidx.compose.ui.text.input.ImeAction.Done))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Pill("Valider", true) { if (t.isNotBlank()) { onClose(); onOk(t.trim()) } }
+                Pill("Valider", true) { if (if (address) isWebUrl(t) else t.isNotBlank()) { onClose(); onOk(t.trim()) } }
                 Pill("Annuler", false, onClose)
             }
         }

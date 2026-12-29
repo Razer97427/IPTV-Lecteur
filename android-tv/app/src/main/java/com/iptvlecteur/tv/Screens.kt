@@ -529,9 +529,9 @@ fun GuideScreen(api: Xtream, live: Catalog, guide: Catalog, onPlay: (Item) -> Un
     val ctx = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) {
         live.ensure(ctx, api, Kind.LIVE)
-        GuideCache.load(ctx, api, live.epgIds())
+        GuideCache.load(ctx, api, live)
     }
-    val shown = remember(live.items, live.cat, data) { live.visible().filter { data.containsKey(it.epg) } }
+    val shown = remember(live.items, live.cat, data) { live.visible().filter { data.containsKey(it.guideKey) } }
     val fmt = remember { SimpleDateFormat("HH:mm", Locale.FRANCE) }
     val first = remember { FocusRequester() }
     LaunchedEffect(shown.isNotEmpty(), live.cat, picker) { if (shown.isNotEmpty() && !picker) { delay(60); runCatching { first.requestFocus() } } }
@@ -548,7 +548,7 @@ fun GuideScreen(api: Xtream, live: Catalog, guide: Catalog, onPlay: (Item) -> Un
         Spacer(Modifier.height(8.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
             items(shown, key = { it.id }) { ch ->
-                val list = data[ch.epg].orEmpty()
+                val list = data[ch.guideKey].orEmpty()
                 val now = System.currentTimeMillis() / 1000
                 val cur = list.firstOrNull { it.start <= now && it.stop > now }
                 val nxt = list.firstOrNull { it.start >= (cur?.stop ?: now) }
@@ -568,87 +568,6 @@ fun GuideScreen(api: Xtream, live: Catalog, guide: Catalog, onPlay: (Item) -> Un
         }
     }
     if (picker) CategoryPicker(live) { picker = false }
-    }
-}
-
-/**
- * Le guide pèse lourd (plus d'une minute de chargement) : il se charge en arrière-plan, même si on change d'onglet,
- * s'affiche au fur et à mesure et reste deux heures en mémoire.
- */
-object GuideCache {
-    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
-    private var job: kotlinx.coroutines.Job? = null
-    private var warmed = ""
-    private var id by mutableStateOf("")
-    private var data by mutableStateOf<Map<String, List<Programme>>>(emptyMap())
-    /** Date du guide affiché ; 0 : aucun guide complet. */
-    var at by mutableLongStateOf(0L); private set
-    var busy by mutableStateOf(false); private set
-    var status by mutableStateOf(""); private set
-
-    fun of(api: Xtream): Map<String, List<Programme>> = if (id == api.id) data else emptyMap()
-
-    /** À l'ouverture de l'app : met le guide à jour en arrière-plan s'il est trop vieux, sans gêner le démarrage. */
-    fun warm(ctx: android.content.Context, api: Xtream, live: Catalog) {
-        if (warmed == api.id) return
-        warmed = api.id
-        scope.launch { live.ensure(ctx, api, Kind.LIVE); delay(15_000); if (warmed == api.id) load(ctx, api, live.epgIds(), background = true) }
-    }
-
-    /** Guide gardé sur la télé, puis téléchargé s'il est plus vieux que la fréquence choisie (ou si force). */
-    fun load(ctx: android.content.Context, api: Xtream, wanted: Set<String>, force: Boolean = false, background: Boolean = false) {
-        val app = ctx.applicationContext
-        val same = id == api.id
-        if (same && job?.isActive == true) return
-        if (wanted.isEmpty()) { if (!background) status = "Aucune chaîne avec guide."; return }
-        job?.cancel()
-        if (!same) { data = emptyMap(); at = 0; status = "" }
-        id = api.id
-        job = scope.launch {
-            val f = java.io.File(app.filesDir, "guide_${api.id}.bin")
-            try {
-                if (data.isEmpty()) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { read(f) }.getOrNull() }?.let { (t, d) -> if (d.isNotEmpty()) { data = d; at = t } }
-                val old = data.isNotEmpty()
-                val age = System.currentTimeMillis() - at
-                val every = Prefs.guideHours * 3600_000L
-                val due = if (every == 0L) !old && !background else !old || age < 0 || age >= every
-                if (!force && !due) { status = stamp(); return@launch }
-                busy = true; status = if (old) "mise à jour…" else "Chargement du guide…"
-                val d = api.guide(wanted) { mb, part -> scope.launch { if (id == api.id && busy) { status = (if (old) "mise à jour… " else "chargement… ") + "$mb Mo"; if (!old) data = part } } }
-                if (d.isEmpty()) { status = if (old) stamp() else "Le fournisseur ne propose pas de guide."; return@launch }
-                val t = System.currentTimeMillis()
-                data = d; at = t; status = stamp()
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { write(f, t, d) } }
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { status = if (at > 0) stamp() + " (mise à jour impossible)" else "Guide interrompu : ${e.message ?: "erreur"}" }
-            finally { if (id == api.id) busy = false }
-        }
-    }
-
-    private fun stamp() = if (at == 0L) "" else "guide du " + SimpleDateFormat("d MMM à HH:mm", Locale.FRANCE).format(Date(at))
-
-    private const val VERSION = 1
-    private fun write(f: java.io.File, t: Long, d: Map<String, List<Programme>>) {
-        val tmp = java.io.File(f.path + ".tmp")
-        java.io.DataOutputStream(tmp.outputStream().buffered(1 shl 16)).use { o ->
-            o.writeInt(VERSION); o.writeLong(t); o.writeInt(d.size)
-            d.forEach { (ch, l) -> o.writeUTF(ch); o.writeInt(l.size); l.forEach { p -> o.writeUTF(p.title.take(300)); o.writeLong(p.start); o.writeLong(p.stop) } }
-        }
-        tmp.renameTo(f)
-    }
-    /** Date et programmes pas encore terminés. */
-    private fun read(f: java.io.File): Pair<Long, Map<String, List<Programme>>>? {
-        if (!f.exists()) return null
-        val now = System.currentTimeMillis() / 1000
-        return java.io.DataInputStream(f.inputStream().buffered(1 shl 16)).use { i ->
-            if (i.readInt() != VERSION) return null
-            val t = i.readLong(); val out = HashMap<String, List<Programme>>()
-            repeat(i.readInt()) {
-                val ch = i.readUTF()
-                val l = List(i.readInt()) { Programme(i.readUTF(), i.readLong(), i.readLong(), "") }.filter { it.stop > now }
-                if (l.isNotEmpty()) out[ch] = l
-            }
-            t to out
-        }
     }
 }
 

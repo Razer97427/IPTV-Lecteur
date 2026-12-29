@@ -245,6 +245,11 @@ private fun LiveBanner(api: Xtream, ch: Item?, name: String, hint: String, m: Mo
 
 /** Programmes en cours et suivants d'une chaîne ; gardés en mémoire pour ne pas redemander à chaque passage. */
 object NowCache {
+    /** Réponse du fournisseur, complétée par le guide enregistré (ou l'inverse si « Mon guide d'abord »). */
+    fun complete(api: Xtream, ch: Item, l: List<Programme>): List<Programme> {
+        val g = GuideCache.next(api, ch).take(3)
+        return if (Prefs.guideHomeFirst && Prefs.guideUrl.isNotEmpty()) fillGaps(g, l) else fillGaps(l, g)
+    }
     private val m = java.util.Collections.synchronizedMap(HashMap<String, Pair<Long, List<Programme>>>())
     fun peek(api: Xtream, id: Int): List<Programme>? {
         val e = m["${api.id}:$id"] ?: return null
@@ -264,7 +269,7 @@ object NowCache {
 fun rememberNow(api: Xtream, ch: Item?, wait: Long): List<Programme> {
     var l by remember(ch?.id) { mutableStateOf(ch?.let { NowCache.peek(api, it.id) } ?: emptyList()) }
     LaunchedEffect(ch?.id) { if (ch != null && l.isEmpty()) { delay(wait); l = NowCache.get(api, ch.id) } }
-    return l
+    return if (ch == null) l else NowCache.complete(api, ch, l)
 }
 
 /** Liste des chaînes par-dessus le direct, avec ce qui passe en ce moment. */

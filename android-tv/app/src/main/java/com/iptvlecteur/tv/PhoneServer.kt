@@ -110,6 +110,12 @@ class PhoneServer(private val ctx: Context, private val onMsg: (String) -> Unit)
                     onMain { cfg.save(StoreCfg.prefs(ctx)); StoreCfg.rev.intValue++ }
                     "Stockage réseau enregistré, test réussi"
                 }
+                "guide" -> {
+                    val u = f["url"].orEmpty()
+                    if (!isWebUrl(u)) error("L'adresse doit commencer par http:// ou https://")
+                    onMain { Prefs.changeGuide(u, f["order"] == "first"); GuideCache.reload() }
+                    "Guide enregistré : la télé le télécharge"
+                }
                 "restaurer" -> onMain { Backup.import(ctx, text) }
                 else -> error("Action inconnue")
             }
@@ -119,10 +125,11 @@ class PhoneServer(private val ctx: Context, private val onMsg: (String) -> Unit)
     }
 
     private fun page() = """<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>IPTV Lecteur TV</title>
-<style>body{font:16px system-ui;background:#0b0d1c;color:#fff;max-width:520px;margin:auto;padding:20px}h1{font-size:22px}details{background:#1b2036;border-radius:14px;padding:14px 16px;margin:12px 0}summary{font-weight:600;font-size:17px}label{display:block;margin:12px 0 4px;color:#aab0c5;font-size:14px}input,select{width:100%;box-sizing:border-box;padding:12px;border-radius:10px;border:1px solid #3a4163;background:#0b0d1c;color:#fff;font-size:16px}button,a.b{display:block;width:100%;box-sizing:border-box;text-align:center;margin-top:16px;padding:14px;border:0;border-radius:10px;background:#8b6cff;color:#fff;font-size:16px;font-weight:600;text-decoration:none}.m{margin-top:10px;color:#9be8a8}.e{color:#ffb4ab}p{color:#aab0c5;font-size:14px}</style>
+<style>body{font:16px system-ui;background:#0b0b0d;color:#fff;max-width:520px;margin:auto;padding:20px}h1{font-size:22px}details{background:#1b1b1f;border-radius:14px;padding:14px 16px;margin:12px 0}summary{font-weight:600;font-size:17px}label{display:block;margin:12px 0 4px;color:#a1a1aa;font-size:14px}input,select{width:100%;box-sizing:border-box;padding:12px;border-radius:10px;border:1px solid #3a3a40;background:#0b0b0d;color:#fff;font-size:16px}button,a.b{display:block;width:100%;box-sizing:border-box;text-align:center;margin-top:16px;padding:14px;border:0;border-radius:10px;background:#f4f4f5;color:#111113;font-size:16px;font-weight:600;text-decoration:none}.m{margin-top:10px;color:#9be8a8}.e{color:#ffb4ab}p{color:#a1a1aa;font-size:14px}</style>
 <h1>IPTV Lecteur TV</h1>
 <details open><summary>Ajouter un profil</summary><form data-a="profil"><label>Nom</label><input name="name" placeholder="Salon"><label>Serveur</label><input name="server" type="url" autocapitalize="off" placeholder="http://hote:port"><label>Identifiant</label><input name="user" autocapitalize="off" autocorrect="off"><label>Mot de passe</label><input name="pass" type="password"><button>Vérifier et ajouter</button><div class="m"></div></form></details>
 <details><summary>Stockage réseau (NFS ou SMB)</summary><form data-a="stockage"><label>Type</label><select name="store"><option value="nfs">NFS</option><option value="smb">SMB (Windows, NAS)</option></select><label>Adresse du serveur</label><input name="host" autocapitalize="off" placeholder="192.168.1.10"><label>Dossier exporté (NFS) ou nom du partage (SMB)</label><input name="share" autocapitalize="off" placeholder="/volume1/media"><label>Sous-dossier</label><input name="dir" value="IPTV Lecteur"><label>Utilisateur (NFS : uid:gid, ex. 0:0)</label><input name="user" autocapitalize="off"><label>Mot de passe (SMB)</label><input name="pass" type="password"><button>Tester et enregistrer</button><div class="m"></div></form></details>
+<details><summary>Mon guide TV (EPG)</summary><form data-a="guide"><p>Il complète le guide du fournisseur pour les chaînes sans programme.</p><label>Adresse XMLTV (.xml ou .xml.gz)</label><input name="url" type="url" autocapitalize="off" placeholder="http://…/guide.xml"><label>Ordre</label><select name="order"><option value="fill">Combler les trous</option><option value="first">Mon guide d'abord</option></select><button>Enregistrer</button><div class="m"></div></form></details>
 <details><summary>Sauvegarde</summary><p>Profils, favoris, historique et réglages. Les mots de passe ne sont pas dans le fichier.</p><a class="b" href="/$token/sauvegarde">Télécharger la sauvegarde</a><form data-a="restaurer"><label>Restaurer un fichier (rien n'est effacé)</label><input type="file" accept=".json,application/json"><button>Restaurer</button><div class="m"></div></form></details>
 <script>document.querySelectorAll("form").forEach(f=>f.onsubmit=async e=>{e.preventDefault();const m=f.querySelector(".m"),b=f.querySelector("button");m.className="m";m.textContent="En cours…";b.disabled=true;try{let body;if(f.dataset.a=="restaurer"){const x=f.querySelector("input").files[0];if(!x)throw Error("Choisis un fichier");body=await x.text()}else body=new URLSearchParams(new FormData(f)).toString();const r=await fetch("/$token/"+f.dataset.a,{method:"POST",body});m.textContent=await r.text();if(!r.ok)m.className="m e"}catch(x){m.className="m e";m.textContent=x.message||"La télé ne répond plus : garde le QR code affiché"}b.disabled=false})</script></html>"""
 }
@@ -151,7 +158,7 @@ fun PhoneDialog(onClose: () -> Unit) {
             }
             Column(Modifier.width(360.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Configurer depuis le téléphone", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                Text(if (url == "-") "La télé n'est pas connectée à un réseau local." else "Connecte le téléphone au même Wi-Fi que la télé, puis scanne ce code avec l'appareil photo. Tu pourras ajouter un profil, régler le stockage réseau et sauvegarder ou restaurer tes favoris.", color = Muted, fontSize = 14.sp)
+                Text(if (url == "-") "La télé n'est pas connectée à un réseau local." else "Connecte le téléphone au même Wi-Fi que la télé, puis scanne ce code avec l'appareil photo. Tu pourras ajouter un profil, ton guide TV, régler le stockage réseau et sauvegarder ou restaurer tes favoris.", color = Muted, fontSize = 14.sp)
                 if (url.startsWith("http")) Text("Garde cet écran ouvert pendant la saisie. N'utilise que ton propre Wi-Fi : la page n'est pas chiffrée.", color = Muted, fontSize = 12.sp)
                 if (msg.isNotEmpty()) IconText("✓ $msg", Color(0xFF9BE8A8), 15)
                 Box(Modifier.focusRequester(f)) { Pill("Terminé", true, onClose) }

@@ -191,52 +191,86 @@ class Xtream(server: String, private val user: String, private val pass: String)
         (0 until arr.length()).map { prog(arr.getJSONObject(it)) }.filter { it.start > 0 && it.stop > it.start }.distinctBy { it.start }.sortedBy { it.start }
     }
 
+    val guideUrl get() = "$base/xmltv.php?username=${enc(user)}&password=${enc(pass)}"
+
     /**
-     * Guide XMLTV du fournisseur, lu en flux : on ne garde que les programmes des chaînes demandées
-     * entre « maintenant − 1 h » et « maintenant + 10 h ». onProgress : Mo lus et ce qui est déjà connu, tous les 3 Mo.
+     * Guide XMLTV (compressé ou non), lu en flux : on ne garde que les programmes des chaînes demandées, sur 48 h.
+     * Une chaîne est reconnue par son identifiant ; s'il est absent du fichier, par son nom.
+     * onProgress : Mo lus et ce qui est déjà connu, tous les 3 Mo.
      */
-    suspend fun guide(wanted: Set<String>, onProgress: (Int, Map<String, List<Programme>>) -> Unit = { _, _ -> }): Map<String, List<Programme>> =
-        get("$base/xmltv.php?username=${enc(user)}&password=${enc(pass)}") { s ->
-            val now = System.currentTimeMillis() / 1000
-            val from = now - 3600; val to = now + 48 * 3600
-            val out = HashMap<String, ArrayList<Programme>>()
-            val p = android.util.Xml.newPullParser()
-            // certains serveurs font précéder le XML d'un BOM UTF-8 : le parseur le refuse
-            var read = 0L; var step = 0L
-            val counted = object : java.io.FilterInputStream(s) {
-                override fun read(b: ByteArray, off: Int, len: Int) = super.read(b, off, len).also { if (it > 0) read += it }
-            }
-            val bin = java.io.BufferedInputStream(counted, 8192)
-            bin.mark(3)
-            val head = ByteArray(3)
-            val got = bin.read(head)
-            if (!(got == 3 && head[0] == 0xEF.toByte() && head[1] == 0xBB.toByte() && head[2] == 0xBF.toByte())) bin.reset()
-            p.setInput(InputStreamReader(bin, "UTF-8"))
+    suspend fun xmltv(url: String, index: GuideIndex, onProgress: (Int, Progs) -> Unit = { _, _ -> }): Progs = get(url) { s ->
+        val now = System.currentTimeMillis() / 1000
+        val from = now - 3600; val to = now + 48 * 3600
+        val out = HashMap<String, ArrayList<Programme>>()
+        val p = android.util.Xml.newPullParser()
+        var read = 0L; var step = 0L
+        val counted = object : java.io.FilterInputStream(s) {
+            override fun read(): Int = super.read().also { if (it >= 0) read++ }
+            override fun read(b: ByteArray, off: Int, len: Int) = super.read(b, off, len).also { if (it > 0) read += it }
+        }
+        val raw = java.io.BufferedInputStream(counted, 8192)
+        fun head(i: java.io.BufferedInputStream): List<Int> { i.mark(4); return List(3) { i.read() }.also { i.reset() } }
+        val gz = head(raw).let { it[0] == 0x1f && it[1] == 0x8b }
+        val bin = if (gz) java.io.BufferedInputStream(java.util.zip.GZIPInputStream(raw), 8192) else raw
+        // certains serveurs font précéder le XML d'un BOM UTF-8 : le parseur le refuse
+        if (head(bin) == listOf(0xEF, 0xBB, 0xBF)) repeat(3) { bin.read() }
+        // sans encodage imposé, le parseur suit celui que le fichier annonce
+        p.setInput(bin, null)
+        val chans = LinkedHashMap<String, ArrayList<String>>()
+        var targets: Map<String, List<String>>? = null
+        try {
             var ev = p.eventType
             while (ev != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
-                if (ev == org.xmlpull.v1.XmlPullParser.START_TAG && p.name == "programme") {
-                    val ch = p.getAttributeValue(null, "channel") ?: ""
-                    val st = xmltvTime(p.getAttributeValue(null, "start"))
-                    val en = xmltvTime(p.getAttributeValue(null, "stop"))
+                if (ev == org.xmlpull.v1.XmlPullParser.START_TAG && p.name == "channel") {
+                    val names = chans.getOrPut((p.getAttributeValue(null, "id") ?: "").trim().lowercase()) { ArrayList() }
+                    var depth = 1
+                    while (depth > 0) {
+                        ev = p.next()
+                        if (ev == org.xmlpull.v1.XmlPullParser.START_TAG) { depth++; if (p.name == "display-name") { names += p.nextText(); depth-- } }
+                        else if (ev == org.xmlpull.v1.XmlPullParser.END_TAG) depth--
+                        else if (ev == org.xmlpull.v1.XmlPullParser.END_DOCUMENT) break
+                    }
+                } else if (ev == org.xmlpull.v1.XmlPullParser.START_TAG && p.name == "programme") {
+                    val map = targets ?: resolve(chans, index).also { targets = it }
+                    val ch = (p.getAttributeValue(null, "channel") ?: "").trim().lowercase()
+                    val keys = map[ch] ?: if (ch in index.keys) listOf(ch) else emptyList()
+                    val st = if (keys.isEmpty()) 0 else xmltvTime(p.getAttributeValue(null, "start"))
+                    val en = if (keys.isEmpty()) 0 else xmltvTime(p.getAttributeValue(null, "stop"))
                     var title = "" // le résumé n'est pas gardé : il est demandé chaîne par chaîne
-                    val keep = ch in wanted && en > from && st < to
+                    val keep = keys.isNotEmpty() && en > from && st < to && en > st
                     // lit jusqu'à la fin de <programme>
                     var depth = 1
                     while (depth > 0) {
                         ev = p.next()
                         if (ev == org.xmlpull.v1.XmlPullParser.START_TAG) {
                             depth++
-                            if (keep && p.name == "title" && title.isEmpty()) title = p.nextText().also { depth-- }
+                            if (keep && p.name == "title" && title.isEmpty()) title = p.nextText().trim().take(200).also { depth-- }
                         } else if (ev == org.xmlpull.v1.XmlPullParser.END_TAG) depth--
+                        else if (ev == org.xmlpull.v1.XmlPullParser.END_DOCUMENT) break
                     }
-                    if (keep) { out.getOrPut(ch) { ArrayList() } += Programme(title, st, en, "") }
+                    if (keep) { val x = Programme(title, st, en, ""); keys.forEach { out.getOrPut(it) { ArrayList() } += x } }
                     if (read - step > 3_000_000) { step = read; onProgress((read / 1_000_000).toInt(), out.mapValues { (_, l) -> l.sortedBy { it.start } }) }
                 }
                 ev = p.next()
             }
-            out.values.forEach { it.sortBy { x -> x.start } }
-            out
+        } catch (e: org.xmlpull.v1.XmlPullParserException) {
+            // fichier abîmé ou tronqué : on garde ce qui a été lu ; rien du tout, ce n'est pas un guide
+            if (out.isEmpty()) error("cette adresse ne renvoie pas un guide XMLTV lisible")
         }
+        out.mapValues { (_, l) -> l.distinctBy { it.start }.sortedBy { it.start } }
+    }
+
+    /** Pour chaque chaîne du fichier, les chaînes de l'abonnement qui reçoivent ses programmes. */
+    private fun resolve(chans: Map<String, List<String>>, index: GuideIndex): Map<String, List<String>> {
+        val claimed = HashSet<String>(); val out = HashMap<String, List<String>>()
+        for ((id, names) in chans) {
+            val l = LinkedHashSet<String>()
+            if (id in index.keys) l += id
+            for (n in names) index.byName[chanName(n)]?.forEach { k -> if (k !in chans && k !in l && claimed.add(k)) l += k }
+            if (l.isNotEmpty()) out[id] = l.toList()
+        }
+        return out
+    }
 
     private fun b64(s: String) = try { String(Base64.decode(s, Base64.DEFAULT), Charsets.UTF_8) } catch (e: Exception) { s }
 

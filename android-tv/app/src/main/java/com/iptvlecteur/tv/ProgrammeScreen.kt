@@ -33,7 +33,12 @@ fun ProgrammeScreen(api: Xtream, ch: Item, onLive: () -> Unit, onReplay: (Progra
     var err by remember { mutableStateOf("") }
     var menu by remember { mutableStateOf<Programme?>(null) }
     var msg by remember { mutableStateOf("") }
-    LaunchedEffect(ch.id) { try { list = api.fullEpg(ch.id) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { err = e.message ?: "Programme indisponible" } }
+    LaunchedEffect(ch.id) { val g = GuideCache.next(api, ch)
+        try {
+            val l = api.fullEpg(ch.id); val now = System.currentTimeMillis() / 1000
+            // le passé vient toujours du fournisseur : c'est lui qui fournit le replay
+            list = if (Prefs.guideHomeFirst && g.isNotEmpty()) fillGaps(l.filter { it.stop <= now }, fillGaps(g, l.filter { it.stop > now })) else fillGaps(l, g)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { if (g.isNotEmpty()) list = g else err = e.message ?: "Programme indisponible" } }
     var single by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { single = try { api.account().max == 1 } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { false } }
     LaunchedEffect(msg) { if (msg.isNotEmpty()) { delay(5000); msg = "" } }
@@ -46,7 +51,7 @@ fun ProgrammeScreen(api: Xtream, ch: Item, onLive: () -> Unit, onReplay: (Progra
     val hour = remember { SimpleDateFormat("HH:mm", Locale.FRANCE) }
     val day = remember { SimpleDateFormat("EEEE d MMMM", Locale.FRANCE) }
     // le serveur ne marque les émissions « replay » qu'un jour plus tard, alors qu'elles sont déjà disponibles
-    fun replay(p: Programme) = ch.archive > 0 && p.stop <= now && (p.archive || p.start > now - ch.archive * 86_400L)
+    fun replay(p: Programme) = ch.archive > 0 && p.raw.isNotEmpty() && p.stop <= now && (p.archive || p.start > now - ch.archive * 86_400L)
     fun d(p: Programme) = day.format(Date(p.start * 1000)).replaceFirstChar { it.uppercase() }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -86,7 +91,7 @@ fun ProgrammeScreen(api: Xtream, ch: Item, onLive: () -> Unit, onReplay: (Progra
         val acts = buildList {
             if (on) {
                 add(Act("▶  Regarder en direct", onLive))
-                if (ch.archive > 0) add(Act("↺  Reprendre depuis le début") { onReplay(p) })
+                if (ch.archive > 0 && p.raw.isNotEmpty()) add(Act("↺  Reprendre depuis le début") { onReplay(p) })
             }
             if (replay(p)) {
                 add(Act("▶  Regarder le replay") { onReplay(p) })

@@ -94,14 +94,29 @@ fun ParentalRow(catalogs: Map<Kind, Catalog>) {
     }
 }
 
+/** Guide TV : fréquence de mise à jour et guide personnel qui complète celui du fournisseur. */
 @Composable
 fun GuideRow(api: Xtream, live: Catalog) {
     val ctx = LocalContext.current
+    var edit by remember { mutableStateOf(false) }
     val s = GuideCache.status
-    Section("Guide TV", (if (s.isEmpty()) "" else s.replaceFirstChar { it.uppercase() } + "\n") + "Le guide est gardé sur la télé et se met à jour tout seul à l'ouverture de l'app, en arrière-plan.") {
-        listOf(6 to "Toutes les 6 h", 12 to "Toutes les 12 h", 24 to "Une fois par jour", 0 to "À la main").forEach { (v, t) -> Chip(t, Prefs.guideHours == v) { Prefs.changeGuideHours(v) } }
-        Pill("↻  Actualiser le guide", false) { GuideCache.load(ctx, api, live.epgIds(), force = true) }
+    val state = listOf(s.replaceFirstChar { it.uppercase() }, GuideCache.detail).filter { it.isNotEmpty() }.joinToString("\n")
+    Column {
+        Section("Guide TV", (if (state.isEmpty()) "" else state + "\n") + "Le guide est gardé sur la télé et se met à jour tout seul à l'ouverture de l'app, en arrière-plan.") {
+            listOf(6 to "Toutes les 6 h", 12 to "Toutes les 12 h", 24 to "Une fois par jour", 0 to "À la main").forEach { (v, t) -> Chip(t, Prefs.guideHours == v) { Prefs.changeGuideHours(v) } }
+            Pill("↻  Actualiser le guide", false) { GuideCache.load(ctx, api, live, force = true) }
+        }
+        val url = Prefs.guideUrl
+        Section("Mon guide (EPG)", if (url.isEmpty()) "Ajoute l'adresse d'un guide XMLTV (.xml ou .xml.gz) pour les chaînes sans programme. Plus simple à saisir depuis le téléphone, dans « Sauvegarde et téléphone »." else runCatching { java.net.URI(url).host }.getOrNull() ?: "Adresse enregistrée") {
+            Pill(if (url.isEmpty()) "Ajouter mon guide" else "Modifier l'adresse", false) { edit = true }
+            if (url.isNotEmpty()) {
+                Chip("Combler les trous", !Prefs.guideHomeFirst) { if (Prefs.guideHomeFirst) { Prefs.changeGuide(url, false); GuideCache.reload() } }
+                Chip("Mon guide d'abord", Prefs.guideHomeFirst) { if (!Prefs.guideHomeFirst) { Prefs.changeGuide(url, true); GuideCache.reload() } }
+                Pill("✕  Retirer", false) { Prefs.changeGuide("", false); GuideCache.reload() }
+            }
+        }
     }
+    if (edit) NameBox("Adresse de mon guide (XMLTV)", Prefs.guideUrl.ifEmpty { "http://" }, { edit = false }, max = 500, address = true) { t -> Prefs.changeGuide(t, Prefs.guideHomeFirst); GuideCache.reload() }
 }
 
 @Composable
