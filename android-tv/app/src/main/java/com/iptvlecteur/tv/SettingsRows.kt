@@ -95,6 +95,16 @@ fun ParentalRow(catalogs: Map<Kind, Catalog>) {
 }
 
 @Composable
+fun GuideRow(api: Xtream, live: Catalog) {
+    val ctx = LocalContext.current
+    val s = GuideCache.status
+    Section("Guide TV", (if (s.isEmpty()) "" else s.replaceFirstChar { it.uppercase() } + "\n") + "Le guide est gardé sur la télé et se met à jour tout seul à l'ouverture de l'app, en arrière-plan.") {
+        listOf(6 to "Toutes les 6 h", 12 to "Toutes les 12 h", 24 to "Une fois par jour", 0 to "À la main").forEach { (v, t) -> Chip(t, Prefs.guideHours == v) { Prefs.changeGuideHours(v) } }
+        Pill("↻  Actualiser le guide", false) { GuideCache.load(ctx, api, live.epgIds(), force = true) }
+    }
+}
+
+@Composable
 fun PlaybackRow() {
     Column {
         Section("Langue audio préférée") {
@@ -164,8 +174,8 @@ fun ConfirmBox(title: String, text: String, ok: String, onClose: () -> Unit, onO
     val f = remember { FocusRequester() }
     Dialog(onDismissRequest = onClose) {
         LaunchedEffect(Unit) { delay(60); runCatching { f.requestFocus() } }
-        Column(Modifier.background(Color(0xFF141830), RoundedCornerShape(18.dp)).padding(26.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text(title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Column(Modifier.background(Sheet, RoundedCornerShape(14.dp)).padding(26.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text(title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             Text(text, color = Muted, fontSize = 14.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(Modifier.focusRequester(f)) { Pill("Annuler", false, onClose) }
@@ -195,14 +205,14 @@ fun PinPad(title: String, check: (String) -> Boolean, onClose: () -> Unit, onOk:
             if (c != null && n.action == android.view.KeyEvent.ACTION_DOWN && n.repeatCount == 0) press(c)
             c != null
         }
-        Column(digits.background(Color(0xFF141830), RoundedCornerShape(18.dp)).padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Column(digits.background(Sheet, RoundedCornerShape(14.dp)).padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Text(if (wrong) "Code incorrect" else "●".repeat(code.length) + "○".repeat(4 - code.length), color = if (wrong) Color(0xFFFFB4AB) else Accent, fontSize = 20.sp, letterSpacing = if (wrong) 0.sp else 6.sp)
             for (r in listOf("123", "456", "789", "✕0⌫")) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 r.forEach { c ->
                     Box((if (c == '5') Modifier.focusRequester(f) else Modifier).size(62.dp, 44.dp).background(Panel, RoundedCornerShape(10.dp)).tvFocus(RoundedCornerShape(10.dp)) {
                         when (c) { '✕' -> onClose(); '⌫' -> code = code.dropLast(1); else -> press(c) }
-                    }, contentAlignment = Alignment.Center) { Text(c.toString(), color = Color.White, fontSize = 18.sp) }
+                    }, contentAlignment = Alignment.Center) { IconText(c.toString(), Color.White, 18) }
                 }
             }
         }

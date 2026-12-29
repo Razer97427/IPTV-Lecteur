@@ -59,7 +59,7 @@ fun hms(ms: Long): String {
 
 @Composable
 fun Progress(f: Float) {
-    Box(Modifier.padding(top = 5.dp).fillMaxWidth().height(3.dp).background(Color(0xFF3A4163))) {
+    Box(Modifier.padding(top = 5.dp).fillMaxWidth().height(3.dp).background(Track)) {
         Box(Modifier.fillMaxWidth(f.coerceIn(0f, 1f)).fillMaxHeight().background(Accent))
     }
 }
@@ -97,6 +97,7 @@ private fun buildRows(vod: List<Item>, vodCats: List<Category>, series: List<Ite
  * Accueil : un grand bandeau décrit l'affiche sélectionnée (fond, résumé, note, durée, genre),
  * au-dessus des rangées reprises, favoris, nouveautés, mieux notés et catégories.
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     api: Xtream, catalogs: Map<Kind, Catalog>, st: HomeState,
@@ -150,12 +151,16 @@ fun HomeScreen(
     val scope = rememberCoroutineScope() // hors de l'effet : « gone » repasse à faux aussitôt, ce qui annulerait l'attente
     LaunchedEffect(gone) { if (gone) { st.lastKey = ""; st.feature(); scope.launch { delay(300); runCatching { play.requestFocus() } } } }
 
-    Column(Modifier.fillMaxSize()) {
-        Banner(api, st.spot, vod.error ?: series.error, play, onResume, onOpen, onPlayLive, onPlayMovie) { placed = true; st.lastKey = "" }
-        LazyColumn(state = st.list, modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val dens = androidx.compose.ui.platform.LocalDensity.current
+    val pinRow = remember { PinSpec(with(dens) { 34.dp.toPx() }) }
+    Banner(api, st.spot, vod.error ?: series.error, play, onResume, onOpen, onPlayLive, onPlayMovie) { placed = true; st.lastKey = "" }
+    Box(Modifier.fillMaxSize().padding(start = RAIL), contentAlignment = Alignment.BottomStart) {
+        // une rangée à la fois : celle qui est sélectionnée se cale en haut de la zone
+        CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides pinRow) {
+        LazyColumn(state = st.list, modifier = Modifier.height(ROWS).fillMaxWidth(), contentPadding = PaddingValues(start = 8.dp, bottom = 60.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             if (hist.isNotEmpty()) item(key = "hist") {
                 RowTitle("Reprendre la lecture", "appui long : options")
-                LazyRow(state = st.rows.getOrPut("hist") { LazyListState() }, horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                SideRow(state = st.rows.getOrPut("hist") { LazyListState() }, horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                     itemsIndexed(hist, key = { _, h -> h.url }) { _, h ->
                         val key = histKey(h)
                         Column(Modifier.width(CARD)) {
@@ -170,25 +175,28 @@ fun HomeScreen(
             items(rows.size, key = { rows[it].id }) { r ->
                 val row = rows[r]
                 RowTitle(row.title)
-                LazyRow(state = st.rows.getOrPut(row.id) { LazyListState() }, horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                SideRow(state = st.rows.getOrPut(row.id) { LazyListState() }, horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                     itemsIndexed(row.items, key = { _, m -> m.id }) { _, m ->
                         val key = "${row.id}:${m.id}"
                         val isLive = row.kind == Kind.LIVE
-                        ItemCard(m, isLive, (if (key == st.lastKey) Modifier.focusRequester(restore) else Modifier).width(if (isLive) 150.dp else CARD),
+                        ItemCard(m, isLive, (if (key == st.lastKey) Modifier.focusRequester(restore) else Modifier).width(if (isLive) 160.dp else CARD),
                             onFocused = { placed = true; st.lastKey = key; st.spot = Spot(row.kind, m, tag = row.title) }, kindOf = row.kind) { if (isLive) onPlayLive(m) else onOpen(row.kind, m) }
                     }
                     if (row.more != null) item(key = "more") {
-                        Box(Modifier.width(CARD).aspectRatio(2f / 3f).background(Panel, RoundedCornerShape(12.dp)).tvFocus(RoundedCornerShape(12.dp)) { onMore(row.kind, row.more) }, contentAlignment = Alignment.Center) {
-                            Text("Tout voir  ›", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Box(Modifier.width(CARD).aspectRatio(2f / 3f).tvFocus(RoundedCornerShape(8.dp)) { onMore(row.kind, row.more) }.background(Panel), contentAlignment = Alignment.Center) {
+                            Text("Tout voir", color = Color.White, fontWeight = FontWeight.Medium, fontSize = 14.sp)
                         }
                     }
                 }
             }
         }
+        }
     }
 }
 
-private val CARD = 104.dp
+private val CARD = 100.dp
+/** Hauteur de la zone des rangées, en bas de l'écran. */
+private val ROWS = 266.dp
 
 @Composable
 private fun RowTitle(t: String, hint: String = "") {
@@ -219,34 +227,25 @@ private fun Banner(
         } catch (e: CancellationException) { throw e } catch (e: Exception) { SpotInfo(s.item) }
     }
     val d = data?.takeIf { it.item.id == spot?.item?.id }
-    Box(Modifier.fillMaxWidth().height(226.dp)) {
-        val bg = d?.info?.backdrop?.takeIf { it.startsWith("http") } ?: ""
-        Crossfade(bg, label = "fond", modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(.72f)) { u ->
-            if (u.isNotEmpty()) AsyncImage(model = u, contentDescription = null, contentScale = ContentScale.Crop, alpha = .75f, modifier = Modifier.fillMaxSize())
-        }
-        Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(.72f).background(Brush.horizontalGradient(listOf(Color(0xFF090B17), Color(0x66090B17), Color.Transparent))))
-        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(70.dp).background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xFF090A14)))))
+    Backdrop(d?.info?.backdrop.orEmpty())
+    Box(Modifier.fillMaxWidth().padding(start = RAIL).height(274.dp)) {
         if (spot == null) {
             Text(if (error != null) "Chargement impossible : $error" else "Chargement du catalogue…", color = Muted, fontSize = 16.sp, modifier = Modifier.align(Alignment.CenterStart).padding(28.dp))
             return@Box
         }
-        Column(Modifier.fillMaxHeight().fillMaxWidth(.68f).padding(start = 28.dp, top = 16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(spot.tag.uppercase(), color = Color(0xFF45D6F5), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp, maxLines = 1)
-            Text(cleanTitle(spot.item.name), color = Color.White, fontSize = 25.sp, lineHeight = 29.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.fillMaxHeight().fillMaxWidth(.66f).padding(start = 16.dp, top = 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (spot.tag.isNotEmpty()) Text(spot.tag, color = Soft, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            Text(spot.item.name, color = Color.White, fontSize = 32.sp, lineHeight = 37.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             val i = d?.info
-            val meta = listOfNotNull(
-                spot.hist?.let { "${hms(it.pos)} / ${hms(it.dur)}" },
-                i?.year?.takeIf { it.isNotEmpty() },
-                spot.item.rating.takeIf { it > 0 }?.let { "★ %.1f".format(it) },
-                i?.duration?.takeIf { it.isNotEmpty() && it != "0" && it != "00:00:00" }?.takeIf { spot.kind == Kind.VOD },
-                d?.seasons?.takeIf { it > 0 }?.let { "$it saison" + if (it > 1) "s" else "" },
-                i?.genre?.takeIf { it.isNotEmpty() })
-            if (meta.isNotEmpty()) Text(meta.joinToString("  ·  "), color = Color(0xFFD5D9E8), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val n = d?.seasons ?: 0
+            val meta = metaLine(if (spot.kind == Kind.SERIES) i?.copy(duration = "") else i, spot.item.rating, if (n > 0) "$n saison" + (if (n > 1) "s" else "") else "",
+                spot.hist?.let { "reste " + shortTime(hms((it.dur - it.pos).coerceAtLeast(60_000)).let { t -> if (t.count { c -> c == ':' } == 1) "0:$t" else t }) }.orEmpty())
+            if (meta.isNotEmpty()) Text(meta, color = Soft, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val text = if (spot.kind == Kind.LIVE) {
                 val f = remember { SimpleDateFormat("HH:mm", Locale.FRANCE) }
                 d?.progs?.take(2)?.joinToString("\n") { "${f.format(Date(it.start * 1000))}  ${it.title}" }.orEmpty().ifEmpty { if (d != null) "Pas de programme pour cette chaîne." else "" }
             } else i?.plot?.trim().orEmpty().ifEmpty { if (d != null) "Aucune description fournie pour ce titre." else "" }
-            Text(text, color = Muted, fontSize = 13.sp, lineHeight = 17.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Text(text, color = Soft, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 val label = when { spot.hist != null -> "▶  Reprendre"; spot.kind == Kind.SERIES -> "Voir les épisodes"; spot.kind == Kind.LIVE -> "▶  Regarder"; else -> "▶  Lire" }
                 HeroButton(label, true, Modifier.focusRequester(play), onFocus) {
@@ -261,9 +260,13 @@ private fun Banner(
 }
 
 @Composable
-private fun HeroButton(label: String, main: Boolean, m: Modifier, onFocus: () -> Unit, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(10.dp)
-    Box(m.background(if (main) Accent else Color(0xCC1B2036), shape).tvFocus(shape, onFocused = onFocus, onClick = onClick).padding(horizontal = 18.dp, vertical = 9.dp)) {
-        Text(label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-    }
+private fun HeroButton(label: String, main: Boolean, m: Modifier, onFocus: () -> Unit, onClick: () -> Unit) = Btn(label, m, on = main, size = 15, onFocused = onFocus, onClick = onClick)
+
+/** Rangée horizontale : l'affiche choisie reste vers la gauche, une affiche déjà passée restant visible. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun SideRow(state: LazyListState, horizontalArrangement: Arrangement.Horizontal, contentPadding: PaddingValues, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+    val d = androidx.compose.ui.platform.LocalDensity.current
+    val pin = remember { PinSpec(with(d) { 122.dp.toPx() }) }
+    CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides pin) { LazyRow(state = state, horizontalArrangement = horizontalArrangement, contentPadding = contentPadding, content = content) }
 }

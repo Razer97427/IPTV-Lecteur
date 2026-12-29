@@ -52,8 +52,8 @@ fun MenuBox(title: String, sub: String = "", acts: List<Act>, onClose: () -> Uni
     val f = remember { FocusRequester() }
     TvDialog(onClose) {
         LaunchedEffect(Unit) { delay(60); runCatching { f.requestFocus() } }
-        Column(Modifier.width(430.dp).background(Color(0xFF141830), RoundedCornerShape(18.dp)).padding(22.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.width(430.dp).background(Sheet, RoundedCornerShape(14.dp)).padding(22.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (sub.isNotEmpty()) Text(sub, color = Muted, fontSize = 13.sp, maxLines = 5, overflow = TextOverflow.Ellipsis)
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(6.dp), modifier = Modifier.heightIn(max = 330.dp)) {
                 itemsIndexed(acts) { i, a -> MenuRow(a.label, false, if (i == 0) Modifier.focusRequester(f) else Modifier) { onClose(); a.run() } }
@@ -64,10 +64,7 @@ fun MenuBox(title: String, sub: String = "", acts: List<Act>, onClose: () -> Uni
 
 @Composable
 fun MenuRow(label: String, on: Boolean, m: Modifier = Modifier, onClick: () -> Unit) {
-    val s = RoundedCornerShape(10.dp)
-    Box(m.fillMaxWidth().background(if (on) Accent else Panel, s).tvFocus(s, zoom = 1.02f, onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp)) {
-        Text(label, color = Color.White, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
+    Btn((if (on) "✓  " else "") + label, m.fillMaxWidth(), on = on, size = 15, fill = true, onClick = onClick)
 }
 
 /** Saisie d'un nom court. */
@@ -77,8 +74,8 @@ fun NameBox(title: String, initial: String, onClose: () -> Unit, onOk: (String) 
     val f = remember { FocusRequester() }
     TvDialog(onClose, Alignment.TopCenter) {
         LaunchedEffect(Unit) { delay(60); runCatching { f.requestFocus() } }
-        Column(Modifier.padding(top = 60.dp).background(Color(0xFF141830), RoundedCornerShape(18.dp)).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Column(Modifier.padding(top = 60.dp).background(Sheet, RoundedCornerShape(14.dp)).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             OutlinedTextField(t, { t = it.take(20) }, singleLine = true, modifier = Modifier.width(420.dp).focusRequester(f),
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -109,5 +106,5 @@ fun ItemMenuHost(onOpen: (Kind, Item) -> Unit, onProgramme: (Item) -> Unit) {
         }
         t.hist?.let { h -> add(Act("✕  Retirer de la reprise") { Library.removeHist(h) }) }
     }
-    MenuBox(cleanTitle(i.name), acts = acts) { ItemMenu.target = null }
+    MenuBox(i.name, acts = acts) { ItemMenu.target = null }
 }

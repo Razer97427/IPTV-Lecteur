@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
-private val COLORS = listOf(Color(0xFF8B6CFF), Color(0xFF2FA8C9), Color(0xFFD9628F), Color(0xFF3FA66B), Color(0xFFD08A34), Color(0xFF6B7BD6))
+private val COLORS = listOf(Color(0xFF4A6572), Color(0xFF7A4B50), Color(0xFF4B6B57), Color(0xFF7A6638), Color(0xFF55587A), Color(0xFF6B5A4C))
 
 /** « Qui regarde ? » : choix, ajout, renommage et suppression des profils. */
 @Composable
@@ -38,7 +38,7 @@ fun ProfilesScreen(onPick: (Profile) -> Unit, onLogin: (Profile?) -> Unit) {
     // le profil actif, sinon n'importe lequel qui a un abonnement utilisable
     val base = Profiles.active?.takeIf { it.ready } ?: list.firstOrNull { it.ready }
     Column(Modifier.fillMaxSize().padding(40.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(26.dp, Alignment.CenterVertically)) {
-        Text("Qui regarde ?", color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+        Text("Qui regarde ?", color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.SemiBold)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(20.dp), contentPadding = PaddingValues(10.dp)) {
             itemsIndexed(list, key = { _, p -> p.id }) { i, p ->
                 val sel = p.id == Profiles.activeId || (i == 0 && Profiles.active == null)
@@ -67,9 +67,9 @@ fun ProfilesScreen(onPick: (Profile) -> Unit, onLogin: (Profile?) -> Unit) {
 
 @Composable
 private fun Tile(name: String, letter: String, c: Color, sub: String, m: Modifier, onLong: (() -> Unit)?, onClick: () -> Unit) {
-    val s = RoundedCornerShape(18.dp)
+    val s = RoundedCornerShape(14.dp)
     Column(m.width(150.dp).tvFocus(s, onLongClick = onLong, onClick = onClick).padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Box(Modifier.size(96.dp).background(c, CircleShape), contentAlignment = Alignment.Center) { Text(letter, color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.Bold) }
+        Box(Modifier.size(96.dp).background(c, CircleShape), contentAlignment = Alignment.Center) { Text(letter, color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.SemiBold) }
         Text(name, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (sub.isNotEmpty()) Text(sub, color = Color(0xFFFFD166), fontSize = 11.sp)
     }

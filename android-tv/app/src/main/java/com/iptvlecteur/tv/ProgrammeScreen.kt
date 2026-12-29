@@ -53,7 +53,7 @@ fun ProgrammeScreen(api: Xtream, ch: Item, onLive: () -> Unit, onReplay: (Progra
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             AsyncImage(model = ch.icon, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.size(80.dp, 48.dp))
             Column(Modifier.weight(1f)) {
-                Text(ch.name, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(ch.name, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(msg.ifEmpty { if (ch.archive > 0) "Replay sur ${ch.archive} jour" + (if (ch.archive > 1) "s" else "") else "Pas de replay sur cette chaîne" }, color = if (msg.isEmpty()) Muted else Color(0xFF9BE8A8), fontSize = 14.sp)
             }
             Pill("▶  Regarder en direct", list != null && l.isEmpty(), onLive)
@@ -63,10 +63,10 @@ fun ProgrammeScreen(api: Xtream, ch: Item, onLive: () -> Unit, onReplay: (Progra
             items(l.size, key = { l[it].start }) { i ->
                 val p = l[i]
                 Column {
-                    if (i == 0 || d(l[i - 1]) != d(p)) Text(d(p), color = Color(0xFF45D6F5), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 6.dp))
+                    if (i == 0 || d(l[i - 1]) != d(p)) Text(d(p), color = Soft, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 6.dp))
                     val on = p.start <= now && p.stop > now
                     val s = RoundedCornerShape(10.dp)
-                    Row((if (i == cur) Modifier.focusRequester(f) else Modifier).fillMaxWidth().background(if (on) Accent.copy(alpha = .35f) else Panel, s).tvFocus(s, zoom = 1.01f) { menu = p }.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Row((if (i == cur) Modifier.focusRequester(f) else Modifier).fillMaxWidth().background(if (on) Chosen else Panel, s).tvFocus(s, zoom = 1.01f) { menu = p }.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         Text(hour.format(Date(p.start * 1000)), color = Color.White, fontSize = 15.sp, modifier = Modifier.width(52.dp))
                         Column(Modifier.weight(1f)) {
                             Text(p.title, color = if (p.stop > now || replay(p)) Color.White else Muted, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -74,7 +74,7 @@ fun ProgrammeScreen(api: Xtream, ch: Item, onLive: () -> Unit, onReplay: (Progra
                         }
                         val plan = Plans.of(ch, p)
                         val tag = when { plan?.rec == true -> "⏺ Programmé"; plan != null -> "🔔 Rappel"; on && Downloads.recs.any { it.state == "recording" && it.title == Plans.recTitle(p.title, ch) } -> "⏺ En cours"; on -> "En cours"; replay(p) -> "↺ Replay"; else -> "" }
-                        if (tag.isNotEmpty()) Text(tag, color = Color(0xFF45D6F5), fontSize = 13.sp)
+                        if (tag.isNotEmpty()) IconText(tag, Soft, 13)
                     }
                 }
             }

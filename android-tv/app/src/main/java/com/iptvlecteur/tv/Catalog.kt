@@ -123,6 +123,9 @@ class Catalog {
         updatedAt = d.at; loaded = true
     }
 
+    /** Identifiants de guide de toutes les chaînes, catégories masquées comprises. */
+    fun epgIds(): Set<String> = (data?.items ?: items).mapNotNullTo(HashSet()) { it.epg.ifEmpty { null } }
+
     private var titles: Map<String, Item>? = null
     /** Éléments du catalogue qui portent l'un de ces titres, dans l'ordre demandé. */
     suspend fun byTitles(works: List<List<String>>, max: Int): List<Item> = withContext(Dispatchers.Default) {
@@ -165,6 +168,6 @@ class Catalog {
             }
         }
 
-        fun deleteCaches(ctx: Context, account: String) { ctx.filesDir.listFiles()?.filter { it.name.startsWith("cat_$account") }?.forEach { it.delete() } }
+        fun deleteCaches(ctx: Context, account: String) { ctx.filesDir.listFiles()?.filter { it.name.startsWith("cat_$account") || it.name.startsWith("guide_$account") }?.forEach { it.delete() } }
     }
 }

@@ -141,7 +141,7 @@ fun PhoneDialog(onClose: () -> Unit) {
     }
     TvDialog(onClose) {
         LaunchedEffect(Unit) { delay(60); runCatching { f.requestFocus() } }
-        Row(Modifier.background(Color(0xFF141830), RoundedCornerShape(18.dp)).padding(28.dp), horizontalArrangement = Arrangement.spacedBy(26.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.background(Sheet, RoundedCornerShape(14.dp)).padding(28.dp), horizontalArrangement = Arrangement.spacedBy(26.dp), verticalAlignment = Alignment.CenterVertically) {
             if (url.startsWith("http")) {
                 val q = remember(url) { QRCodeWriter().encode(url, BarcodeFormat.QR_CODE, 0, 0) }
                 Canvas(Modifier.size(230.dp).background(Color.White, RoundedCornerShape(12.dp)).padding(10.dp)) {
@@ -150,10 +150,10 @@ fun PhoneDialog(onClose: () -> Unit) {
                 }
             }
             Column(Modifier.width(360.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Configurer depuis le téléphone", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("Configurer depuis le téléphone", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                 Text(if (url == "-") "La télé n'est pas connectée à un réseau local." else "Connecte le téléphone au même Wi-Fi que la télé, puis scanne ce code avec l'appareil photo. Tu pourras ajouter un profil, régler le stockage réseau et sauvegarder ou restaurer tes favoris.", color = Muted, fontSize = 14.sp)
                 if (url.startsWith("http")) Text("Garde cet écran ouvert pendant la saisie. N'utilise que ton propre Wi-Fi : la page n'est pas chiffrée.", color = Muted, fontSize = 12.sp)
-                if (msg.isNotEmpty()) Text("✓ $msg", color = Color(0xFF9BE8A8), fontSize = 15.sp)
+                if (msg.isNotEmpty()) IconText("✓ $msg", Color(0xFF9BE8A8), 15)
                 Box(Modifier.focusRequester(f)) { Pill("Terminé", true, onClose) }
             }
         }

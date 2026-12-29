@@ -50,8 +50,8 @@ class MainActivity : ComponentActivity() {
         }
         if (savedInstanceState == null) readIntent(intent)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF8B6CFF), background = Color(0xFF07080D), surface = Color(0xFF141826))) {
-                Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF0B0D1C), Color(0xFF07080D), Color(0xFF10102A))))) { App() }
+            MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Ground, surface = Panel)) {
+                Box(Modifier.fillMaxSize().background(Ground)) { App() }
             }
         }
     }

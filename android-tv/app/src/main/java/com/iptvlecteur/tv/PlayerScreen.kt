@@ -172,7 +172,7 @@ fun PlayerScreen(api: Xtream, url: String, title: String, zap: List<Item>?, zapI
         val step = when { e.repeatCount > 30 -> 60_000L; e.repeatCount > 8 -> 30_000L; else -> 10_000L }
         val to = (player.currentPosition + dir * step).coerceIn(0, (dur - 1000).coerceAtLeast(0))
         player.seekTo(to)
-        seek = (if (dir > 0) "▶▶  " else "◀◀  ") + hms(to) + " / " + hms(dur); seekTick++
+        seek = (if (dir > 0) "+  " else "−  ") + hms(to) + " / " + hms(dur); seekTick++
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -209,6 +209,8 @@ fun PlayerScreen(api: Xtream, url: String, title: String, zap: List<Item>?, zapI
                     }
                     false
                 }
+                findViewById<android.widget.ProgressBar>(androidx.media3.ui.R.id.exo_buffering)?.indeterminateTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE)
+                findViewById<androidx.media3.ui.DefaultTimeBar>(androidx.media3.ui.R.id.exo_progress)?.run { setPlayedColor(android.graphics.Color.WHITE); setScrubberColor(android.graphics.Color.WHITE) }
                 post { requestFocus() }
             }
         }, update = { v ->
@@ -236,7 +238,7 @@ private fun LiveBanner(api: Xtream, ch: Item?, name: String, hint: String, m: Mo
     val f = remember { SimpleDateFormat("HH:mm", Locale.FRANCE) }
     Column(m.padding(28.dp).widthIn(max = 620.dp).background(Color(0xCC000000), RoundedCornerShape(12.dp)).padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(name, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        progs.take(2).forEachIndexed { i, p -> Text("${f.format(Date(p.start * 1000))}  ${p.title}", color = if (i == 0) Color(0xFFD5D9E8) else Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        progs.take(2).forEachIndexed { i, p -> Text("${f.format(Date(p.start * 1000))}  ${p.title}", color = if (i == 0) Soft else Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         Text(hint, color = Muted, fontSize = 12.sp)
     }
 }
@@ -271,16 +273,17 @@ private fun ChannelList(api: Xtream, list: List<Item>, current: Int, onClose: ()
     val f = remember { FocusRequester() }
     TvDialog(onClose, Alignment.CenterStart, .25f) {
         val st = rememberLazyListState((current - 2).coerceAtLeast(0))
-        LaunchedEffect(Unit) { delay(80); runCatching { f.requestFocus() } }
-        LazyColumn(state = st, modifier = Modifier.width(430.dp).fillMaxHeight().background(Color(0xE60B0D1C)), contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // la fenêtre se met en place en deux temps : en fin de liste, il faut se replacer avant de sélectionner la chaîne en cours
+        LaunchedEffect(Unit) { delay(80); st.scrollToItem((current - 2).coerceAtLeast(0)); delay(50); runCatching { f.requestFocus() } }
+        LazyColumn(state = st, modifier = Modifier.width(430.dp).fillMaxHeight().background(Color(0xF20F0F12)), contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             itemsIndexed(list, key = { _, c -> c.id }) { i, c ->
                 val now = rememberNow(api, c, 350).firstOrNull()
                 val s = RoundedCornerShape(10.dp)
-                Row((if (i == current) Modifier.focusRequester(f) else Modifier).fillMaxWidth().height(58.dp).background(if (i == current) Accent.copy(alpha = .45f) else Panel, s).tvFocus(s, zoom = 1.02f) { onPick(i) }.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row((if (i == current) Modifier.focusRequester(f) else Modifier).fillMaxWidth().height(62.dp).background(if (i == current) Chosen else Panel, s).tvFocus(s, zoom = 1.02f) { onPick(i) }.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("${i + 1}", color = Muted, fontSize = 12.sp, modifier = Modifier.width(32.dp))
                     AsyncImage(model = c.icon, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.size(46.dp, 32.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(c.name.substringAfter("| ", c.name), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(c.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (now != null) {
                             Text(now.title, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Progress((System.currentTimeMillis() / 1000 - now.start).toFloat() / (now.stop - now.start).coerceAtLeast(1))
@@ -301,7 +304,7 @@ private fun OptionsPanel(player: ExoPlayer, tracks: Tracks, live: Boolean, onClo
     }
     TvDialog(onClose, Alignment.CenterEnd, .25f) {
         LaunchedEffect(Unit) { delay(80); runCatching { f.requestFocus() } }
-        LazyColumn(Modifier.width(360.dp).fillMaxHeight().background(Color(0xE60B0D1C)), contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        LazyColumn(Modifier.width(360.dp).fillMaxHeight().background(Color(0xF20F0F12)), contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             fun LazyListScope.head(t: String) = item(key = "h$t") { Text(t, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp)) }
             head("Image")
             listOf("Adapter à l'écran", "Zoomer (sans bandes noires)", "Étirer").forEachIndexed { i, t -> item(key = "z$i") { MenuRow(t, Prefs.resize == i, if (i == 0) Modifier.focusRequester(f) else Modifier) { Prefs.changeResize(i) } } }
@@ -320,7 +323,7 @@ private fun OptionsPanel(player: ExoPlayer, tracks: Tracks, live: Boolean, onClo
                 rows(C.TRACK_TYPE_TEXT, "s")
             }
             head("Arrêt automatique")
-            if (SleepTimer.at > 0) item(key = "left") { Text("Arrêt à " + SimpleDateFormat("HH:mm", Locale.FRANCE).format(Date(SleepTimer.at)), color = Color(0xFF45D6F5), fontSize = 13.sp) }
+            if (SleepTimer.at > 0) item(key = "left") { Text("Arrêt à " + SimpleDateFormat("HH:mm", Locale.FRANCE).format(Date(SleepTimer.at)), color = Soft, fontSize = 13.sp) }
             item(key = "t0") { MenuRow("Désactivé", SleepTimer.at == 0L && !SleepTimer.atEnd) { SleepTimer.set(0) } }
             if (!live) item(key = "tend") { MenuRow("À la fin de cette vidéo", SleepTimer.atEnd) { SleepTimer.set(0); SleepTimer.atEnd = true } }
             listOf(30, 60, 90, 120).forEach { m -> item(key = "t$m") { MenuRow("Dans $m minutes", false) { SleepTimer.set(m); onClose() } } }

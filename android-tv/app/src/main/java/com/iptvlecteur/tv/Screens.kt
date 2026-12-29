@@ -53,30 +53,26 @@ import java.util.Date
 import java.util.Locale
 
 /** Fond d'écran qui ne reçoit plus le focus tant qu'une fenêtre (recherche, catégories) est ouverte. */
-fun Modifier.blockedWhen(blocked: Boolean): Modifier = this.focusProperties { canFocus = !blocked }.focusGroup()
+fun Modifier.blockedWhen(blocked: Boolean): Modifier = this.focusProperties { if (blocked) canFocus = false }.focusGroup()
     .focusProperties { enter = { if (blocked) FocusRequester.Cancel else FocusRequester.Default } }
 
 /** Fenêtre qui garde le focus : on n'en sort pas avec les flèches. */
 fun Modifier.trapFocus(): Modifier = this.focusProperties { exit = { FocusRequester.Cancel } }.focusGroup()
 
-internal val Accent = Color(0xFF8B6CFF)
-internal val Muted = Color(0xFFAAB0C5)
-internal val Panel = Color(0xFF1B2036)
-
 /** Focus de la télécommande : léger zoom animé et liseré clair. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun Modifier.tvFocus(shape: RoundedCornerShape = RoundedCornerShape(14.dp), onFocused: (() -> Unit)? = null, zoom: Float = 1.05f, onLongClick: (() -> Unit)? = null, onClick: () -> Unit): Modifier {
+fun Modifier.tvFocus(shape: RoundedCornerShape = RoundedCornerShape(10.dp), onFocused: (() -> Unit)? = null, zoom: Float = 1.05f, onLongClick: (() -> Unit)? = null, ring: Boolean = true, onClick: () -> Unit): Modifier {
     var focused by remember { mutableStateOf(false) }
     val scale by androidx.compose.animation.core.animateFloatAsState(if (focused) zoom else 1f, androidx.compose.animation.core.tween(140), label = "focus")
     return this
         .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused?.invoke() }
         .graphicsLayer { scaleX = scale; scaleY = scale }
         .clip(shape)
-        .border(BorderStroke(if (focused) 2.5.dp else 0.dp, if (focused) Color(0xFFEDE7FF) else Color.Transparent), shape)
+        .border(BorderStroke(if (focused && ring) 2.dp else 0.dp, if (focused && ring) Color.White else Color.Transparent), shape)
         // une seule cible de focus, sélectionnable même après un clic à la souris ou au doigt (sinon le liseré disparaît)
         .focusProperties { canFocus = true }
-        .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+        .combinedClickable(interactionSource = null, indication = null, onClick = onClick, onLongClick = onLongClick)
 }
 
 @Composable
@@ -93,15 +89,15 @@ fun LoginScreen(edit: Profile?, done: (Profile) -> Unit) {
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().padding(horizontal = 80.dp, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.logo), contentDescription = "IPTV Lecteur", modifier = Modifier.size(76.dp).clip(RoundedCornerShape(18.dp)))
+        androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.logo), contentDescription = "IPTV Lecteur", modifier = Modifier.size(76.dp).clip(RoundedCornerShape(14.dp)))
         Pill("📱  Remplir depuis le téléphone (QR code)", false) { phone = true }
         OutlinedTextField(name, { name = it.take(20) }, label = { Text("Nom du profil") }, singleLine = true, modifier = Modifier.width(520.dp))
         OutlinedTextField(server, { server = it }, label = { Text("Serveur (http://hôte:port)") }, singleLine = true, modifier = Modifier.width(520.dp))
         OutlinedTextField(user, { user = it }, label = { Text("Identifiant") }, singleLine = true, modifier = Modifier.width(520.dp))
         OutlinedTextField(pass, { pass = it }, label = { Text("Mot de passe") }, singleLine = true, visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.width(520.dp))
-        Box(Modifier.width(520.dp).height(52.dp).background(Accent, RoundedCornerShape(12.dp)).tvFocus(onClick = {
-            if (busy) return@tvFocus
+        Btn("Se connecter", Modifier.width(520.dp), on = true, size = 16) {
+            if (busy) return@Btn
             busy = true; msg = "Connexion…"
             scope.launch {
                 try {
@@ -114,21 +110,18 @@ fun LoginScreen(edit: Profile?, done: (Profile) -> Unit) {
                 } catch (e: Exception) { msg = e.message ?: "Échec" }
                 busy = false
             }
-        }), contentAlignment = Alignment.Center) { Text("Se connecter", color = Color.White, fontWeight = FontWeight.SemiBold) }
+        }
         Text(msg, color = Color(0xFFFFB4AB))
     }
 }
 
 @Composable
 fun MainScreen(updateAvailable: Boolean, home: HomeState, onPlayMovie: (Item) -> Unit, api: Xtream, tab: Kind, setTab: (Kind) -> Unit, catalogs: Map<Kind, Catalog>, onPlayLive: (Item) -> Unit, onResume: (Hist) -> Unit, onPlayFile: (String, String) -> Unit, onOpen: (Kind, Item) -> Unit, onProfiles: () -> Unit) {
-    Row(Modifier.fillMaxSize()) {
-        Column(Modifier.width(200.dp).fillMaxHeight().background(Brush.verticalGradient(listOf(Color(0xFF10142A), Color(0xFF080A14)))).padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.logo), contentDescription = "IPTV Lecteur", modifier = Modifier.padding(bottom = 8.dp).size(60.dp).clip(RoundedCornerShape(14.dp)))
-            Kind.entries.forEach { k -> RailItem(if (k == Kind.SETTINGS && updateAvailable) "Réglages  ●" else k.label, tab == k, icon(k)) { setTab(k) } }
-            Spacer(Modifier.weight(1f))
-            RailItem(Profiles.active?.name ?: "Profils", false, "👤", onProfiles)
-        }
-        Box(Modifier.weight(1f).fillMaxHeight()) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(api) { GuideCache.warm(ctx, api, catalogs.getValue(Kind.LIVE)) }
+    Box(Modifier.fillMaxSize()) {
+        // l'accueil passe sous le menu pour que son image occupe tout l'écran
+        Box(Modifier.fillMaxSize().padding(start = if (tab == Kind.HOME) 0.dp else RAIL)) {
             key(tab) {
                 when (tab) {
                     Kind.GUIDE -> GuideScreen(api, catalogs.getValue(Kind.LIVE), catalogs.getValue(Kind.GUIDE), onPlayLive)
@@ -141,18 +134,7 @@ fun MainScreen(updateAvailable: Boolean, home: HomeState, onPlayMovie: (Item) ->
                 }
             }
         }
-    }
-}
-
-private fun icon(k: Kind) = when (k) { Kind.VOD -> "🎬"; Kind.SERIES -> "📺"; Kind.LIVE -> "📡"; Kind.GUIDE -> "🗓"; Kind.HOME -> "🏠"; Kind.FAVS -> "⭐"; Kind.SEARCH -> "🔍"; Kind.DOWNLOADS -> "📥"; Kind.SETTINGS -> "🛠" }
-
-@Composable
-fun RailItem(label: String, on: Boolean, ic: String = "", onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().background(if (on) Brush.horizontalGradient(listOf(Accent.copy(alpha = .35f), Color.Transparent)) else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)), RoundedCornerShape(12.dp))
-        .tvFocus(RoundedCornerShape(12.dp), zoom = 1.03f, onClick = onClick).padding(horizontal = 14.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(ic, fontSize = 17.sp, modifier = Modifier.width(24.dp))
-        Text(label, color = if (on) Color.White else Muted, fontSize = 16.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
+        Rail(tab, updateAvailable, setTab, onProfiles)
     }
 }
 
@@ -174,7 +156,7 @@ fun Browse(api: Xtream, kind: Kind, cat: Catalog, onOpen: (Item) -> Unit) {
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().blockedWhen(picker || searching).padding(horizontal = 28.dp, vertical = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text(kind.label, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                ScreenTitle(kind.label)
                 Text(if (cat.loaded) "${shown.size} titres" else (cat.error ?: "Chargement du catalogue…"), color = Muted)
                 Spacer(Modifier.weight(1f))
                 Pill("🔍  " + cat.query.ifEmpty { "Rechercher" }, cat.query.isNotEmpty()) { searching = true }
@@ -189,8 +171,8 @@ fun Browse(api: Xtream, kind: Kind, cat: Catalog, onOpen: (Item) -> Unit) {
             Spacer(Modifier.height(10.dp))
             if (cat.loaded && shown.isEmpty()) Text("Aucun résultat.", color = Muted, modifier = Modifier.padding(16.dp))
             LazyVerticalGrid(
-                columns = if (live) GridCells.Adaptive(168.dp) else GridCells.Adaptive(118.dp), state = grid, contentPadding = PaddingValues(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+                columns = if (live) GridCells.Adaptive(160.dp) else GridCells.Adaptive(116.dp), state = grid, contentPadding = PaddingValues(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.weight(1f).fillMaxWidth()
             ) {
                 itemsIndexed(shown, key = { _, it -> it.id }) { i, m ->
@@ -206,11 +188,7 @@ fun Browse(api: Xtream, kind: Kind, cat: Catalog, onOpen: (Item) -> Unit) {
 }
 
 @Composable
-fun Pill(label: String, on: Boolean, onClick: () -> Unit) {
-    Box(Modifier.background(if (on) Accent else Panel, RoundedCornerShape(22.dp)).tvFocus(RoundedCornerShape(22.dp), zoom = 1.05f, onClick = onClick).padding(horizontal = 18.dp, vertical = 10.dp)) {
-        Text(label, color = Color.White, fontSize = 15.sp, maxLines = 1, fontWeight = FontWeight.Medium)
-    }
-}
+fun Pill(label: String, on: Boolean, onClick: () -> Unit) = Btn(label, on = on, onClick = onClick)
 
 /** Fenêtre de saisie : le texte filtre en direct, OK/Entrée ferme le clavier puis la fenêtre. */
 @Composable
@@ -220,7 +198,7 @@ fun SearchBox(initial: String, hint: String, onClose: () -> Unit, onText: (Strin
     val focus = remember { FocusRequester() }
     val ok = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    Box(Modifier.fillMaxSize().background(Color(0xE6070812)).pointerInput(Unit) { detectTapGestures { onClose() } }.trapFocus(), contentAlignment = Alignment.TopCenter) {
+    Box(Modifier.fillMaxSize().background(Color(0xF00B0B0D)).pointerInput(Unit) { detectTapGestures { onClose() } }.trapFocus(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.padding(top = 90.dp).width(640.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(hint, color = Muted, fontSize = 16.sp)
             val fm = androidx.compose.ui.platform.LocalFocusManager.current
@@ -256,10 +234,10 @@ fun CategoryPicker(cat: Catalog, onClose: () -> Unit) {
     var nextId by remember { mutableStateOf("") }
     val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     fun pick(id: String) { cat.cat = id; cat.focusIndex = 0; onClose() }
-    Box(Modifier.fillMaxSize().background(Color(0xF2070812)).pointerInput(Unit) { detectTapGestures { } }.trapFocus().padding(40.dp)) {
+    Box(Modifier.fillMaxSize().background(Ground).pointerInput(Unit) { detectTapGestures { } }.trapFocus().padding(40.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text("Catégories", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                ScreenTitle("Catégories")
                 OutlinedTextField(q, { q = it }, singleLine = true, label = { Text("Filtrer") }, modifier = Modifier.width(220.dp))
                 if (cat.hiddenCats.isNotEmpty() || showHidden) Pill(if (showHidden) "Cacher" else "Masquées (${cat.hiddenCats.size})", showHidden) { showHidden = !showHidden }
                 Pill("Fermer", false, onClose)
@@ -267,15 +245,13 @@ fun CategoryPicker(cat: Catalog, onClose: () -> Unit) {
             Text("Appui long sur une catégorie : l'épingler en tête ou la masquer partout.", color = Muted, fontSize = 13.sp)
             LazyVerticalGrid(GridCells.Adaptive(300.dp), state = grid, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(6.dp), modifier = Modifier.weight(1f)) {
                 if (q.isEmpty()) item(key = "all") {
-                    Box(Modifier.focusRequester(first).fillMaxWidth().background(if (cat.cat.isEmpty()) Accent else Panel, RoundedCornerShape(12.dp)).tvFocus(RoundedCornerShape(12.dp), zoom = 1.03f) { pick("") }.padding(14.dp)) { Text("Toutes les catégories", color = Color.White, fontWeight = FontWeight.SemiBold) }
+                    Btn("Toutes les catégories", Modifier.focusRequester(first).fillMaxWidth(), on = cat.cat.isEmpty(), fill = true) { pick("") }
                 }
                 if (showHidden) gridItems(cat.hiddenCats, key = { "h" + it.id }) { c ->
-                    Box(Modifier.fillMaxWidth().background(Color(0xFF10131F), RoundedCornerShape(12.dp)).tvFocus(RoundedCornerShape(12.dp), zoom = 1.03f) { menu = c }.padding(14.dp)) { Text("Masquée  ·  " + c.name, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    Btn("Masquée  ·  " + c.name, Modifier.fillMaxWidth(), fill = true) { menu = c }
                 }
                 gridItems(list, key = { it.id }) { c ->
-                    Box((if (c.id == nextId) Modifier.focusRequester(next) else Modifier).fillMaxWidth().background(if (cat.cat == c.id) Accent else Panel, RoundedCornerShape(12.dp)).tvFocus(RoundedCornerShape(12.dp), zoom = 1.03f, onLongClick = { menu = c }) { pick(c.id) }.padding(14.dp)) {
-                        Text((if (Library.isPinned(cat.kind, c.id)) "📌  " else "") + c.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                    Btn((if (Library.isPinned(cat.kind, c.id)) "📌  " else "") + c.name, (if (c.id == nextId) Modifier.focusRequester(next) else Modifier).fillMaxWidth(), on = cat.cat == c.id, fill = true, onLong = { menu = c }) { pick(c.id) }
                 }
             }
         }
@@ -311,7 +287,7 @@ fun SearchScreen(api: Xtream, catalogs: Map<Kind, Catalog>, onOpen: (Kind, Item)
         LazyColumn(Modifier.fillMaxSize().blockedWhen(typing).padding(horizontal = 28.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Text("Recherche", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    ScreenTitle("Recherche")
                     Pill("🔍  " + q.ifEmpty { "Taper pour chercher" }, q.isNotEmpty()) { typing = true }
                     if (!ready) Text("Chargement des catalogues…", color = Muted)
                 }
@@ -322,7 +298,7 @@ fun SearchScreen(api: Xtream, catalogs: Map<Kind, Catalog>, onOpen: (Kind, Item)
                     item(key = "t$k") { Text("${k.label} · ${r.size}${if (r.size >= 40) "+" else ""}", color = Muted, fontSize = 16.sp) }
                     item(key = "r$k") {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(8.dp)) {
-                            items(r, key = { it.id }) { m -> ItemCard(m, k == Kind.LIVE, Modifier.width(if (k == Kind.LIVE) 168.dp else 118.dp), onFocused = {}, kindOf = k) { onOpen(k, m) } }
+                            items(r, key = { it.id }) { m -> ItemCard(m, k == Kind.LIVE, Modifier.width(if (k == Kind.LIVE) 160.dp else 108.dp), onFocused = {}, kindOf = k) { onOpen(k, m) } }
                         }
                     }
                 }
@@ -338,35 +314,62 @@ fun NowNext(api: Xtream, ch: Item?) {
     val progs = rememberNow(api, ch, 350)
     val fmt = remember { SimpleDateFormat("HH:mm", Locale.FRANCE) }
     fun t(p: Programme) = "${fmt.format(Date(p.start * 1000))}–${fmt.format(Date(p.stop * 1000))}"
-    Column(Modifier.fillMaxWidth().padding(top = 8.dp).background(Color(0xFF141826), RoundedCornerShape(12.dp)).padding(12.dp).heightIn(min = 70.dp)) {
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp).background(Panel, RoundedCornerShape(12.dp)).padding(12.dp).heightIn(min = 70.dp)) {
         Text(ch?.name ?: "", color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1)
         val now = progs.getOrNull(0); val next = progs.getOrNull(1)
-        if (now != null) Text("Maintenant · ${t(now)} · ${now.title}", color = Color(0xFFD5D9E8), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (now != null) Text("Maintenant · ${t(now)} · ${now.title}", color = Soft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         else if (ch != null) Text("Pas de programme", color = Muted, fontSize = 14.sp)
         if (next != null) Text("Ensuite · ${t(next)} · ${next.title}", color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
-fun Chip(label: String, on: Boolean, onClick: () -> Unit) {
-    Box(Modifier.background(if (on) Accent else Panel, RoundedCornerShape(20.dp)).tvFocus(RoundedCornerShape(20.dp), zoom = 1.06f, onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Text(label, color = Color.White, fontSize = 14.sp, maxLines = 1, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
+fun Chip(label: String, on: Boolean, onClick: () -> Unit) = Btn(label, on = on, onClick = onClick)
+
+/** Affiche ou logo, avec le titre complet du fournisseur dessous (langue, sous-titres et qualité compris). */
+@Composable
+fun ItemCard(m: Item, live: Boolean, modifier: Modifier, onFocused: () -> Unit, kindOf: Kind = if (live) Kind.LIVE else Kind.VOD, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(8.dp)
+    var f by remember { mutableStateOf(false) }
+    Column(modifier) {
+        Box(Modifier.fillMaxWidth().onFocusChanged { f = it.isFocused }.tvFocus(shape, onFocused = onFocused, zoom = 1.05f, onLongClick = onLong ?: { ItemMenu.open(kindOf, m) }, onClick = onClick).aspectRatio(if (live) 16f / 9f else 2f / 3f).background(Panel)) {
+            AsyncImage(model = m.icon, contentDescription = null, contentScale = if (live) ContentScale.Fit else ContentScale.Crop, modifier = Modifier.fillMaxSize().padding(if (live) 22.dp else 0.dp))
+            val mark = if (Library.isFav(kindOf, m)) "★" else if (Library.isLater(kindOf, m)) "🕒" else ""
+            if (mark.isNotEmpty()) Box(Modifier.align(Alignment.TopEnd).padding(5.dp).background(Color(0x99000000), RoundedCornerShape(6.dp)).padding(3.dp)) { IconText(mark, Color.White, 10) }
+            if (live && m.archive > 0) IconText("↺", Muted, 10, m = Modifier.align(Alignment.TopStart).padding(7.dp))
+        }
+        // la langue et les sous-titres, en fin de titre, ont leur propre ligne : un titre long ne les coupe pas
+        val (t, tail) = remember(m.name) { splitTail(m.name) }
+        val lines = if (tail.isEmpty()) (if (live) 2 else 3) else if (live) 1 else 2
+        Column(Modifier.padding(top = 6.dp, start = 2.dp, end = 2.dp).height(if (live) 28.dp else 42.dp)) {
+            Text(t, color = if (f) Color.White else Muted, fontSize = 11.sp, lineHeight = 14.sp, maxLines = lines, overflow = TextOverflow.Ellipsis)
+            if (tail.isNotEmpty()) Text(tail, color = if (f) Color.White else Soft, fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
-@Composable
-fun ItemCard(m: Item, live: Boolean, modifier: Modifier, onFocused: () -> Unit, kindOf: Kind = if (live) Kind.LIVE else Kind.VOD, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(12.dp)
-    Box(modifier.tvFocus(shape, onFocused = onFocused, zoom = 1.06f, onLongClick = onLong ?: { ItemMenu.open(kindOf, m) }, onClick = onClick).aspectRatio(if (live) 16f / 9f else 2f / 3f).background(Color(0xFF141826))) {
-        AsyncImage(model = m.icon, contentDescription = null, contentScale = if (live) ContentScale.Fit else ContentScale.Crop, modifier = Modifier.fillMaxSize().padding(if (live) 22.dp else 0.dp))
-        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xEE05060B)))).padding(start = 10.dp, end = 10.dp, top = 28.dp, bottom = 8.dp)) {
-            Text(m.name.substringAfter("| ", m.name), color = Color.White, fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        if (Library.isFav(kindOf, m) || Library.isLater(kindOf, m)) Text(if (Library.isFav(kindOf, m)) "★" else "🕒", color = Color(0xFFFFD166), fontSize = 16.sp, modifier = Modifier.align(Alignment.TopEnd).padding(6.dp))
-        if (live && m.archive > 0) Text("↺", color = Color(0xFF45D6F5), fontSize = 15.sp, modifier = Modifier.align(Alignment.TopStart).padding(6.dp))
-        if (!live && m.rating > 0) Text("★ ${"%.1f".format(m.rating)}", color = Color(0xFFFFD166), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.TopStart).padding(5.dp).background(Color(0xBB000000), RoundedCornerShape(8.dp)).padding(horizontal = 7.dp, vertical = 3.dp))
-    }
+private val TAIL = Regex("(\\s*-)?\\s*(((19|20)\\d\\d\\s*)?([\\[(][^\\])]*[\\])]\\s*)+)$")
+/** « FR| Titre - 2026 [VOSTFR] » → « FR| Titre » et « 2026 [VOSTFR] ». */
+fun splitTail(name: String): Pair<String, String> {
+    val r = TAIL.find(name) ?: return name to ""
+    var head = name.substring(0, r.range.first).trim()
+    var tail = r.groupValues[2].trim()
+    // trop de mentions pour une ligne : l'année reste avec le titre
+    val year = r.groupValues[3].trim()
+    if (tail.length > 17 && year.isNotEmpty()) { head += " - $year"; tail = tail.removePrefix(year).trim() }
+    return if (head.isEmpty()) name to "" else head to tail
 }
+
+/** « 01:58:56 » → « 1 h 58 ». */
+fun shortTime(d: String): String {
+    val p = d.split(":").map { it.trim().toIntOrNull() ?: return d }
+    if (p.size != 3) return d
+    return if (p[0] > 0) "%d h %02d".format(p[0], p[1]) else if (p[1] > 0) "${p[1]} min" else ""
+}
+
+/** « 2026 · 1 h 58 · Drame · 6,6 » */
+fun metaLine(i: Info?, rating: Float, vararg more: String): String =
+    (listOf(i?.year.orEmpty(), shortTime(i?.duration.orEmpty().takeIf { it != "0" }.orEmpty())) + more + listOf(i?.genre.orEmpty(), if (rating > 0) "%.1f / 10".format(rating) else "")).filter { it.isNotEmpty() }.joinToString("  ·  ")
 
 @Composable
 fun MovieDetail(api: Xtream, cat: Catalog, m: Item, onOpen: (Item) -> Unit, onPlay: (Boolean) -> Unit, onDownload: () -> Unit) {
@@ -380,38 +383,32 @@ fun MovieDetail(api: Xtream, cat: Catalog, m: Item, onOpen: (Item) -> Unit, onPl
     }
     val play = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { play.requestFocus() } }
+    val i = info
+    val bg = i?.backdrop.orEmpty()
     Box(Modifier.fillMaxSize()) {
-        info?.backdrop?.takeIf { it.isNotEmpty() }?.let { AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, alpha = 0.25f, modifier = Modifier.fillMaxSize()) }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 40.dp, vertical = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 350.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
-            AsyncImage(model = m.icon, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.width(230.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp)))
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(m.name, fontSize = 28.sp, lineHeight = 33.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                val i = info
-                Text(listOfNotNull(i?.year?.takeIf { it.isNotEmpty() }, if (m.rating > 0) "★ ${"%.1f".format(m.rating)}" else null, i?.duration?.takeIf { it.isNotEmpty() }, i?.genre?.takeIf { it.isNotEmpty() }).joinToString("  ·  "), color = Muted)
+        Backdrop(bg)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 48.dp, vertical = 32.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 300.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+            // pas d'image de fond : on montre l'affiche
+            if (i != null && !bg.startsWith("http")) AsyncImage(model = m.icon, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.width(190.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp)))
+            Column(Modifier.widthIn(max = 620.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(m.name, fontSize = 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(metaLine(i, m.rating), color = Soft, fontSize = 14.sp)
+                Text(i?.plot?.ifEmpty { null } ?: if (i == null) "Chargement…" else "Pas de description.", color = Soft, fontSize = 15.sp, lineHeight = 21.sp, maxLines = 5, overflow = TextOverflow.Ellipsis)
+                if (!i?.director.isNullOrEmpty()) Text("Réalisation : ${i!!.director}", color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!i?.cast.isNullOrEmpty()) Text("Avec ${i!!.cast}", color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 var queued by remember { mutableStateOf(false) }
                 val pos = Library.posFor(api.movieUrl(m))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.width(240.dp).height(52.dp).background(Accent, RoundedCornerShape(12.dp)).focusRequester(play).tvFocus(onClick = { onPlay(false) }), contentAlignment = Alignment.Center) {
-                        Text(if (pos > 10_000) "▶  Reprendre à ${hms(pos)}" else "▶  Lire", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-                    }
-                    if (pos > 10_000) Box(Modifier.height(52.dp).background(Panel, RoundedCornerShape(12.dp)).tvFocus(onClick = { onPlay(true) }).padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
-                        Text("↺  Début", color = Color.White, fontSize = 16.sp)
-                    }
-                    Box(Modifier.height(52.dp).background(Panel, RoundedCornerShape(12.dp)).tvFocus(onClick = { Library.toggleFav(Kind.VOD, m) }).padding(horizontal = 20.dp), contentAlignment = Alignment.Center) {
-                        Text(if (Library.isFav(Kind.VOD, m)) "★  Favori" else "☆  Favori", color = Color.White, fontSize = 16.sp)
-                    }
-                    Box(Modifier.height(52.dp).background(Panel, RoundedCornerShape(12.dp)).tvFocus(onClick = { onDownload(); queued = true }).padding(horizontal = 20.dp), contentAlignment = Alignment.Center) {
-                        Text(if (queued) "✓ Ajouté" else "⬇  Télécharger", color = Color.White, fontSize = 16.sp)
-                    }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Btn(if (pos > 10_000) "▶  Reprendre à ${hms(pos)}" else "▶  Lire", Modifier.focusRequester(play), on = true, size = 15) { onPlay(false) }
+                    if (pos > 10_000) Btn("↺  Début", size = 15) { onPlay(true) }
+                    Btn(if (queued) "✓  Ajouté" else "⬇  Télécharger", size = 15) { onDownload(); queued = true }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Pill(if (Library.isFav(Kind.VOD, m)) "★  Favori" else "☆  Favori", false) { Library.toggleFav(Kind.VOD, m) }
                     LaterPill(Kind.VOD, m)
                     TrailerPill(i?.trailer?.ifEmpty { null } ?: more?.trailer.orEmpty())
                 }
-                Text(i?.plot?.ifEmpty { null } ?: if (i == null) "Chargement…" else "Pas de description.", color = Color(0xFFD5D9E8), fontSize = 16.sp, maxLines = 6, overflow = TextOverflow.Ellipsis)
-                if (!i?.director.isNullOrEmpty()) Text("Réalisateur : ${i!!.director}", color = Muted, fontSize = 14.sp)
-                if (!i?.cast.isNullOrEmpty()) Text("Distribution : ${i!!.cast}", color = Muted, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
         SimilarRow(cat, Kind.VOD, m, more, info != null, onOpen)
@@ -420,7 +417,7 @@ fun MovieDetail(api: Xtream, cat: Catalog, m: Item, onOpen: (Item) -> Unit, onPl
 }
 
 @Composable
-private fun LaterPill(k: Kind, m: Item) { val on = Library.isLater(k, m); Pill(if (on) "✓  Dans « Plus tard »" else "🕒  Plus tard", on) { Library.toggleLater(k, m) } }
+private fun LaterPill(k: Kind, m: Item) { val on = Library.isLater(k, m); Pill(if (on) "✓  Dans « Plus tard »" else "🕒  Plus tard", false) { Library.toggleLater(k, m) } }
 
 /** Bande-annonce, ouverte dans l'app YouTube de la télé. */
 @Composable
@@ -451,7 +448,7 @@ private fun SimilarRow(cat: Catalog, kind: Kind, m: Item, more: Tmdb.More?, read
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(6.dp)) {
-            items(list, key = { it.id }) { x -> ItemCard(x, false, Modifier.width(104.dp), onFocused = {}, kindOf = kind) { onOpen(x) } }
+            items(list, key = { it.id }) { x -> ItemCard(x, false, Modifier.width(108.dp), onFocused = {}, kindOf = kind) { onOpen(x) } }
         }
     }
 }
@@ -486,20 +483,20 @@ fun SeriesDetail(api: Xtream, cat: Catalog, s: Item, onOpen: (Item) -> Unit, onP
         // à l'ouverture seulement : ensuite, le focus reste sur le bouton de saison
         if (!entered) { entered = true; delay(80); runCatching { firstEp.requestFocus() } }
     }
-    Row(Modifier.fillMaxSize().padding(40.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
-        Column(Modifier.width(260.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            AsyncImage(model = s.icon, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.width(210.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp)))
+    Box(Modifier.fillMaxSize()) {
+    Backdrop(data?.info?.backdrop.orEmpty(), veil = .72f)
+    Row(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 32.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+        Column(Modifier.width(190.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            AsyncImage(model = s.icon, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp)))
+            Pill(if (Library.isFav(Kind.SERIES, s)) "★  Favori" else "☆  Favori", false) { Library.toggleFav(Kind.SERIES, s) }
             LaterPill(Kind.SERIES, s)
             TrailerPill(data?.info?.trailer?.ifEmpty { null } ?: more?.trailer.orEmpty())
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text(s.name, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.weight(1f, fill = false))
-                Pill(if (Library.isFav(Kind.SERIES, s)) "★ Favori" else "☆ Favori", Library.isFav(Kind.SERIES, s)) { Library.toggleFav(Kind.SERIES, s) }
-            }
+            Text(s.name, fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
             val i = data?.info
-            Text(listOfNotNull(i?.year?.takeIf { it.isNotEmpty() }, if (s.rating > 0) "★ ${"%.1f".format(s.rating)}" else null, i?.genre?.takeIf { it.isNotEmpty() }).joinToString("  ·  "), color = Muted)
-            Text(i?.plot?.ifEmpty { null } ?: if (failed) "Impossible de charger la série." else if (data == null) "Chargement…" else "", color = Color(0xFFD5D9E8), fontSize = 15.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            Text(metaLine(i, s.rating), color = Soft, fontSize = 14.sp)
+            Text(i?.plot?.ifEmpty { null } ?: if (failed) "Impossible de charger la série." else if (data == null) "Chargement…" else "", color = Soft, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
                 items(data?.seasons?.keys?.toList().orEmpty(), key = { it }) { n -> Chip("Saison $n", season == n) { season = n } }
             }
@@ -509,20 +506,19 @@ fun SeriesDetail(api: Xtream, cat: Catalog, s: Item, onOpen: (Item) -> Unit, onP
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(mod.weight(1f).background(Panel, RoundedCornerShape(10.dp)).tvFocus(RoundedCornerShape(10.dp), zoom = 1.01f) { onPlay(e) }.padding(12.dp)) {
                             val h = Library.history.firstOrNull { it.url == api.episodeUrl(e) }
-                            Text((if (h == null && Library.isWatched(api.episodeUrl(e))) "✓  " else "") + "${e.num}. ${e.title}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            val sub = listOf(e.duration, e.plot).filter { it.isNotEmpty() }.joinToString(" · ")
+                            IconText((if (h == null && Library.isWatched(api.episodeUrl(e))) "✓  " else "") + "${e.num}. ${e.title}", Color.White, 15)
+                            val sub = listOf(shortTime(e.duration), e.plot).filter { it.isNotEmpty() }.joinToString(" · ")
                             if (sub.isNotEmpty()) Text(sub, color = Muted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             if (h != null) Progress(h.pos.toFloat() / h.dur.coerceAtLeast(1))
                         }
                         var queued by remember(e.id) { mutableStateOf(false) }
-                        Box(Modifier.background(Panel, RoundedCornerShape(10.dp)).tvFocus(RoundedCornerShape(10.dp), onClick = { onDownload(e); queued = true }).padding(horizontal = 16.dp, vertical = 14.dp)) {
-                            Text(if (queued) "✓" else "⬇", color = Color.White, fontSize = 16.sp)
-                        }
+                        Btn(if (queued) "✓" else "⬇") { onDownload(e); queued = true }
                     }
                 }
                 item(key = "similar") { SimilarRow(cat, Kind.SERIES, s, more, data != null, onOpen) }
             }
         }
+    }
     }
 }
 
@@ -533,7 +529,7 @@ fun GuideScreen(api: Xtream, live: Catalog, guide: Catalog, onPlay: (Item) -> Un
     val ctx = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) {
         live.ensure(ctx, api, Kind.LIVE)
-        GuideCache.load(api, live.items.map { it.epg }.filter { it.isNotEmpty() }.toHashSet())
+        GuideCache.load(ctx, api, live.epgIds())
     }
     val shown = remember(live.items, live.cat, data) { live.visible().filter { data.containsKey(it.epg) } }
     val fmt = remember { SimpleDateFormat("HH:mm", Locale.FRANCE) }
@@ -542,7 +538,7 @@ fun GuideScreen(api: Xtream, live: Catalog, guide: Catalog, onPlay: (Item) -> Un
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().blockedWhen(picker).padding(horizontal = 28.dp, vertical = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text("Guide TV", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            ScreenTitle("Guide TV")
             Text((if (shown.isEmpty()) "" else "${shown.size} chaînes  ·  ") + GuideCache.status, color = Muted, maxLines = 1)
             Spacer(Modifier.weight(1f))
             Pill("☰  " + (live.cats.firstOrNull { it.id == live.cat }?.name ?: "Catégories").take(26), live.cat.isNotEmpty()) { picker = true }
@@ -563,7 +559,7 @@ fun GuideScreen(api: Xtream, live: Catalog, guide: Catalog, onPlay: (Item) -> Un
                     Column(Modifier.weight(1f)) {
                         if (cur != null) {
                             Text("${fmt.format(Date(cur.start * 1000))}–${fmt.format(Date(cur.stop * 1000))}  ${cur.title}", color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Box(Modifier.fillMaxWidth().height(3.dp).background(Color(0xFF3A4163))) { Box(Modifier.fillMaxWidth(((now - cur.start).toFloat() / (cur.stop - cur.start).coerceAtLeast(1)).coerceIn(0f, 1f)).fillMaxHeight().background(Accent)) }
+                            Box(Modifier.fillMaxWidth().height(3.dp).background(Track)) { Box(Modifier.fillMaxWidth(((now - cur.start).toFloat() / (cur.stop - cur.start).coerceAtLeast(1)).coerceIn(0f, 1f)).fillMaxHeight().background(Accent)) }
                         } else Text("Pas de programme en cours", color = Muted, fontSize = 14.sp)
                         if (nxt != null) Text("${fmt.format(Date(nxt.start * 1000))}  ${nxt.title}", color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -582,27 +578,76 @@ fun GuideScreen(api: Xtream, live: Catalog, guide: Catalog, onPlay: (Item) -> Un
 object GuideCache {
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
     private var job: kotlinx.coroutines.Job? = null
+    private var warmed = ""
     private var id by mutableStateOf("")
-    private var at = 0L
     private var data by mutableStateOf<Map<String, List<Programme>>>(emptyMap())
+    /** Date du guide affiché ; 0 : aucun guide complet. */
+    var at by mutableLongStateOf(0L); private set
+    var busy by mutableStateOf(false); private set
     var status by mutableStateOf(""); private set
 
     fun of(api: Xtream): Map<String, List<Programme>> = if (id == api.id) data else emptyMap()
 
-    fun load(api: Xtream, wanted: Set<String>) {
+    /** À l'ouverture de l'app : met le guide à jour en arrière-plan s'il est trop vieux, sans gêner le démarrage. */
+    fun warm(ctx: android.content.Context, api: Xtream, live: Catalog) {
+        if (warmed == api.id) return
+        warmed = api.id
+        scope.launch { live.ensure(ctx, api, Kind.LIVE); delay(15_000); if (warmed == api.id) load(ctx, api, live.epgIds(), background = true) }
+    }
+
+    /** Guide gardé sur la télé, puis téléchargé s'il est plus vieux que la fréquence choisie (ou si force). */
+    fun load(ctx: android.content.Context, api: Xtream, wanted: Set<String>, force: Boolean = false, background: Boolean = false) {
+        val app = ctx.applicationContext
         val same = id == api.id
-        if (same && (job?.isActive == true || data.isNotEmpty() && System.currentTimeMillis() - at < 2 * 3600_000L)) return
-        if (wanted.isEmpty()) { status = "Aucune chaîne avec guide."; return }
+        if (same && job?.isActive == true) return
+        if (wanted.isEmpty()) { if (!background) status = "Aucune chaîne avec guide."; return }
         job?.cancel()
-        if (!same) data = emptyMap()
-        id = api.id; status = "Chargement du guide…"
-        val old = data.isNotEmpty()
+        if (!same) { data = emptyMap(); at = 0; status = "" }
+        id = api.id
         job = scope.launch {
+            val f = java.io.File(app.filesDir, "guide_${api.id}.bin")
             try {
-                val d = api.guide(wanted) { mb, part -> scope.launch { if (id == api.id && job?.isActive == true) { status = "chargement… $mb Mo"; if (!old) data = part } } }
-                data = d; at = System.currentTimeMillis()
-                status = if (d.isEmpty()) "Le fournisseur ne propose pas de guide." else "guide à jour"
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { status = "Guide interrompu : ${e.message ?: "erreur"}" }
+                if (data.isEmpty()) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { read(f) }.getOrNull() }?.let { (t, d) -> if (d.isNotEmpty()) { data = d; at = t } }
+                val old = data.isNotEmpty()
+                val age = System.currentTimeMillis() - at
+                val every = Prefs.guideHours * 3600_000L
+                val due = if (every == 0L) !old && !background else !old || age < 0 || age >= every
+                if (!force && !due) { status = stamp(); return@launch }
+                busy = true; status = if (old) "mise à jour…" else "Chargement du guide…"
+                val d = api.guide(wanted) { mb, part -> scope.launch { if (id == api.id && busy) { status = (if (old) "mise à jour… " else "chargement… ") + "$mb Mo"; if (!old) data = part } } }
+                if (d.isEmpty()) { status = if (old) stamp() else "Le fournisseur ne propose pas de guide."; return@launch }
+                val t = System.currentTimeMillis()
+                data = d; at = t; status = stamp()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { write(f, t, d) } }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { status = if (at > 0) stamp() + " (mise à jour impossible)" else "Guide interrompu : ${e.message ?: "erreur"}" }
+            finally { if (id == api.id) busy = false }
+        }
+    }
+
+    private fun stamp() = if (at == 0L) "" else "guide du " + SimpleDateFormat("d MMM à HH:mm", Locale.FRANCE).format(Date(at))
+
+    private const val VERSION = 1
+    private fun write(f: java.io.File, t: Long, d: Map<String, List<Programme>>) {
+        val tmp = java.io.File(f.path + ".tmp")
+        java.io.DataOutputStream(tmp.outputStream().buffered(1 shl 16)).use { o ->
+            o.writeInt(VERSION); o.writeLong(t); o.writeInt(d.size)
+            d.forEach { (ch, l) -> o.writeUTF(ch); o.writeInt(l.size); l.forEach { p -> o.writeUTF(p.title.take(300)); o.writeLong(p.start); o.writeLong(p.stop) } }
+        }
+        tmp.renameTo(f)
+    }
+    /** Date et programmes pas encore terminés. */
+    private fun read(f: java.io.File): Pair<Long, Map<String, List<Programme>>>? {
+        if (!f.exists()) return null
+        val now = System.currentTimeMillis() / 1000
+        return java.io.DataInputStream(f.inputStream().buffered(1 shl 16)).use { i ->
+            if (i.readInt() != VERSION) return null
+            val t = i.readLong(); val out = HashMap<String, List<Programme>>()
+            repeat(i.readInt()) {
+                val ch = i.readUTF()
+                val l = List(i.readInt()) { Programme(i.readUTF(), i.readLong(), i.readLong(), "") }.filter { it.stop > now }
+                if (l.isNotEmpty()) out[ch] = l
+            }
+            t to out
         }
     }
 }
@@ -613,7 +658,7 @@ fun DownloadsScreen(onPlayFile: (String, String) -> Unit) {
     var planMenu by remember { mutableStateOf<Plan?>(null) }
     fun mb(b: Long) = "%.0f Mo".format(b / 1048576.0)
     Column(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 16.dp)) {
-        Text("Hors-ligne", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        ScreenTitle("Hors-ligne")
         val where = StoreCfg.load(androidx.compose.ui.platform.LocalContext.current)
         Text(if (where.remote) "Enregistrés sur le partage ${where.store.uppercase()} ${where.host}." else "Enregistrés sur cet appareil.", color = Muted)
         Spacer(Modifier.height(12.dp))
@@ -624,7 +669,7 @@ fun DownloadsScreen(onPlayFile: (String, String) -> Unit) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp)) {
                 items(Plans.list.sortedBy { it.start }, key = { it.id }) { x ->
                     Column(Modifier.width(250.dp).background(Panel, RoundedCornerShape(10.dp)).tvFocus(RoundedCornerShape(10.dp), zoom = 1.02f) { planMenu = x }.padding(12.dp)) {
-                        Text((if (x.rec) "⏺  " else "🔔  ") + x.title, color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        IconText((if (x.rec) "⏺  " else "🔔  ") + x.title, Color.White)
                         Text(hm.format(Date(x.start * 1000)) + " · " + cleanTitle(x.ch.name), color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -645,18 +690,18 @@ fun DownloadsScreen(onPlayFile: (String, String) -> Unit) {
                             "error" -> "Erreur : ${r.error}"
                             else -> "En attente…"
                         }
-                        Text(st, color = Muted, fontSize = 13.sp)
-                        if (r.state == "downloading" && r.total > 0) Box(Modifier.padding(top = 6.dp).fillMaxWidth().height(4.dp).background(Color(0xFF3A4163))) { Box(Modifier.fillMaxWidth((r.done.toFloat() / r.total).coerceIn(0f, 1f)).fillMaxHeight().background(Accent)) }
+                        IconText(st, Muted, 13, FontWeight.Normal)
+                        if (r.state == "downloading" && r.total > 0) Box(Modifier.padding(top = 6.dp).fillMaxWidth().height(4.dp).background(Track)) { Box(Modifier.fillMaxWidth((r.done.toFloat() / r.total).coerceIn(0f, 1f)).fillMaxHeight().background(Accent)) }
                     }
                     val label = when (r.state) { "done" -> "▶ Lire"; "downloading", "queued" -> "⏸ Pause"; "recording" -> "■ Arrêter"; else -> "↻ Reprendre" }
-                    if (!(r.state == "error" && r.until > 0)) Box(Modifier.background(Accent, RoundedCornerShape(10.dp)).tvFocus(RoundedCornerShape(10.dp), onClick = {
+                    if (!(r.state == "error" && r.until > 0)) Btn(label, on = true) {
                         when (r.state) {
                             "done" -> onPlayFile(r.title, if (r.remote) "remote://${r.file}" else android.net.Uri.fromFile(Downloads.fileOf(r)).toString())
                             "downloading", "queued", "recording" -> Downloads.pause(r.id)
                             else -> Downloads.resume(r.id)
                         }
-                    }).padding(horizontal = 16.dp, vertical = 10.dp)) { Text(label, color = Color.White, fontSize = 14.sp) }
-                    Box(Modifier.background(Color(0xFF5A2A35), RoundedCornerShape(10.dp)).tvFocus(RoundedCornerShape(10.dp), onClick = { Downloads.remove(r.id) }).padding(horizontal = 16.dp, vertical = 10.dp)) { Text("Supprimer", color = Color.White, fontSize = 14.sp) }
+                    }
+                    Btn("Supprimer") { Downloads.remove(r.id) }
                 }
             }
         }
@@ -673,10 +718,11 @@ fun SettingsScreen(api: Xtream, catalogs: Map<Kind, Catalog>) {
     val scope = rememberCoroutineScope()
     fun upd(n: StoreCfg) { cfg = n; n.save(prefs) }
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { Text("Réglages", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White) }
+        item { ScreenTitle("Réglages") }
         item { UpdateRow() }
         item { AccountRow(api) }
         item { CatalogRow(api, catalogs) }
+        item { GuideRow(api, catalogs.getValue(Kind.LIVE)) }
         item { ParentalRow(catalogs) }
         item { PlaybackRow() }
         item { AndroidHomeRow() }
@@ -698,8 +744,8 @@ fun SettingsScreen(api: Xtream, catalogs: Map<Kind, Catalog>) {
             item { Field(if (nfs) "Utilisateur uid:gid (ex. 0:0)" else "Utilisateur", cfg.user) { upd(cfg.copy(user = it)) } }
             if (!nfs) item { Field("Mot de passe", cfg.pass, secret = true) { upd(cfg.copy(pass = it)) } }
             item {
-                Box(Modifier.background(Accent, RoundedCornerShape(12.dp)).tvFocus(onClick = {
-                    if (busy) return@tvFocus
+                Btn("Tester la connexion", on = true) {
+                    if (busy) return@Btn
                     busy = true; msg = "Test en cours…"
                     val c = cfg
                     scope.launch {
@@ -707,7 +753,7 @@ fun SettingsScreen(api: Xtream, catalogs: Map<Kind, Catalog>) {
                         catch (e: Throwable) { "Échec : ${e.message ?: e.javaClass.simpleName}" }
                         busy = false
                     }
-                }).padding(horizontal = 24.dp, vertical = 12.dp)) { Text("Tester la connexion", color = Color.White, fontWeight = FontWeight.SemiBold) }
+                }
             }
             item { Text(msg, color = if (msg.startsWith("Échec")) Color(0xFFFFB4AB) else Color(0xFF9BE8A8)) }
         } else item { Text("Les films et épisodes sont enregistrés dans la mémoire de l'appareil.", color = Muted) }
@@ -767,14 +813,14 @@ fun FavsScreen(catalogs: Map<Kind, Catalog>, onOpen: (Kind, Item) -> Unit) {
     LaunchedEffect(favs.isNotEmpty()) { if (favs.isNotEmpty()) runCatching { first.requestFocus() } }
     Column(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(if (later) "Plus tard" else "Favoris", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            ScreenTitle(if (later) "Plus tard" else "Favoris")
             Pill("★  Favoris", !later) { later = false }
             Pill("🕒  Plus tard (${Library.later.size})", later) { later = true }
         }
         Text("Appui long sur OK pour retirer un titre.", color = Muted)
         Spacer(Modifier.height(8.dp))
         if (favs.isEmpty()) Text("Rien ici pour l'instant. Appui long sur OK sur une affiche pour en ajouter.", color = Muted)
-        LazyVerticalGrid(GridCells.Adaptive(118.dp), contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyVerticalGrid(GridCells.Adaptive(116.dp), contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             itemsIndexed(favs.toList(), key = { _, f -> "${f.kind}${f.item.id}" }) { i, f ->
                 ItemCard(f.item, f.kind == Kind.LIVE, if (i == 0) Modifier.focusRequester(first) else Modifier, onFocused = {}, kindOf = f.kind) { onOpen(f.kind, f.item) }
             }

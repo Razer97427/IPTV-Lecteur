@@ -198,7 +198,7 @@ class Xtream(server: String, private val user: String, private val pass: String)
     suspend fun guide(wanted: Set<String>, onProgress: (Int, Map<String, List<Programme>>) -> Unit = { _, _ -> }): Map<String, List<Programme>> =
         get("$base/xmltv.php?username=${enc(user)}&password=${enc(pass)}") { s ->
             val now = System.currentTimeMillis() / 1000
-            val from = now - 3600; val to = now + 10 * 3600
+            val from = now - 3600; val to = now + 48 * 3600
             val out = HashMap<String, ArrayList<Programme>>()
             val p = android.util.Xml.newPullParser()
             // certains serveurs font précéder le XML d'un BOM UTF-8 : le parseur le refuse
@@ -218,7 +218,7 @@ class Xtream(server: String, private val user: String, private val pass: String)
                     val ch = p.getAttributeValue(null, "channel") ?: ""
                     val st = xmltvTime(p.getAttributeValue(null, "start"))
                     val en = xmltvTime(p.getAttributeValue(null, "stop"))
-                    var title = ""; var desc = ""
+                    var title = "" // le résumé n'est pas gardé : il est demandé chaîne par chaîne
                     val keep = ch in wanted && en > from && st < to
                     // lit jusqu'à la fin de <programme>
                     var depth = 1
@@ -227,10 +227,9 @@ class Xtream(server: String, private val user: String, private val pass: String)
                         if (ev == org.xmlpull.v1.XmlPullParser.START_TAG) {
                             depth++
                             if (keep && p.name == "title" && title.isEmpty()) title = p.nextText().also { depth-- }
-                            else if (keep && p.name == "desc" && desc.isEmpty()) desc = p.nextText().also { depth-- }
                         } else if (ev == org.xmlpull.v1.XmlPullParser.END_TAG) depth--
                     }
-                    if (keep) { out.getOrPut(ch) { ArrayList() } += Programme(title, st, en, desc) }
+                    if (keep) { out.getOrPut(ch) { ArrayList() } += Programme(title, st, en, "") }
                     if (read - step > 3_000_000) { step = read; onProgress((read / 1_000_000).toInt(), out.mapValues { (_, l) -> l.sortedBy { it.start } }) }
                 }
                 ev = p.next()
